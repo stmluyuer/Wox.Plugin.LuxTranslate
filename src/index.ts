@@ -565,7 +565,7 @@ async function translateImageResult(
 }
 
 async function buildImageQueryResults(ctx: Context, filePaths: string[]): Promise<TranslationQueryResponse> {
-  const images = [...new Set(filePaths.filter(isSupportedImagePath))]
+  const images = Array.from(new Set(filePaths.filter(isSupportedImagePath)))
   if (!images.length) return { Results: [], Refinements: [] }
 
   const settings = await loadSettings(ctx)
