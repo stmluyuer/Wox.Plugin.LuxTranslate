@@ -69,6 +69,16 @@ The build output is written to `dist/`. With Make installed, run `make package` 
 
 ## Usage
 
+### Translate images
+
+1. In **Large language model providers**, set **Input supported by the model** to **Text and images** for a vision-capable model. Use an OpenAI-compatible endpoint such as Gemini, or the Claude API.
+2. In the Wox 2.5.1 beta launcher, press `Ctrl+V` (`Cmd+V` on macOS) to paste a screenshot or image file. You can also drop image files into the launcher. Supported formats are PNG, JPEG, and WebP, up to 5 MiB per image.
+3. Open an image translation result, then choose the model and target language. LuxTranslate sends the image when you submit the form. Preview or copy the finished translation.
+
+ScreenshotOCR's **Recognize and translate** action can also send recognized text to LuxTranslate for translation with your existing text providers.
+
+### Commands
+
 | Command             | Description                        |
 | ------------------- | ---------------------------------- |
 | `tr hello`          | Use selected providers, or the default |

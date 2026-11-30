@@ -38,6 +38,9 @@
       "table_api_key": "API key",
       "table_base_url": "Base URL",
       "table_model": "Model",
+      "table_model_input": "Input supported by the model",
+      "table_model_input_text": "Text only",
+      "table_model_input_image": "Text and images",
       "table_temperature": "Temperature (blank: model default)",
       "table_reasoning_effort": "Reasoning effort (OpenAI / compatible endpoints)",
       "table_model_timeout": "Timeout in ms (blank: global setting)",
@@ -109,6 +112,11 @@
       "lang_fr": "French",
       "lang_de": "German",
       "action_retranslate": "Translate again",
+      "image_translate_action": "Translate image",
+      "image_choose_model": "Vision model",
+      "image_choose_language": "Target language",
+      "image_no_model_title": "No vision model available",
+      "image_no_model_subtitle": "Configure a model and enable image input in LuxTranslate settings",
       "translation_failed_title": "Translation failed",
       "translation_incomplete_title": "Translation incomplete",
       "refinement_provider_title": "Translation providers",
@@ -147,6 +155,9 @@
       "table_api_key": "API Key",
       "table_base_url": "Base URL",
       "table_model": "模型",
+      "table_model_input": "模型支持的输入",
+      "table_model_input_text": "仅文本",
+      "table_model_input_image": "文本和图片",
       "table_temperature": "温度（留空：模型默认）",
       "table_reasoning_effort": "推理强度（OpenAI / 兼容接口）",
       "table_model_timeout": "超时毫秒数（留空：全局设置）",
@@ -218,6 +229,11 @@
       "lang_fr": "法语",
       "lang_de": "德语",
       "action_retranslate": "重新翻译",
+      "image_translate_action": "翻译图片",
+      "image_choose_model": "视觉模型",
+      "image_choose_language": "目标语言",
+      "image_no_model_title": "没有可用的视觉模型",
+      "image_no_model_subtitle": "在 LuxTranslate 设置中填写模型配置并启用图片输入",
       "translation_failed_title": "翻译失败",
       "translation_incomplete_title": "译文不完整",
       "refinement_provider_title": "翻译源",
@@ -553,6 +569,23 @@
             "Type": "text",
             "Width": 240,
             "HideInTable": true
+          },
+          {
+            "Key": "supportsImage",
+            "Label": "i18n:table_model_input",
+            "Type": "select",
+            "Width": 240,
+            "HideInTable": true,
+            "SelectOptions": [
+              {
+                "Label": "i18n:table_model_input_text",
+                "Value": "false"
+              },
+              {
+                "Label": "i18n:table_model_input_image",
+                "Value": "true"
+              }
+            ]
           },
           {
             "Key": "temperature",

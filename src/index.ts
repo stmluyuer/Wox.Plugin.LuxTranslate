@@ -1,6 +1,7 @@
-import { Context, Plugin, PluginInitParams, PublicAPI, Query, Result, WoxImage } from "@wox-launcher/wox-plugin"
+import { Context, FormResultAction, Plugin, PluginInitParams, PublicAPI, Query, Result, WoxImage, WoxPreview } from "@wox-launcher/wox-plugin"
 import { speakText } from "./speech"
 import { randomUUID } from "node:crypto"
+import { basename } from "node:path"
 import {
   collapseExtraBlankLines,
   DEFAULT_SETTINGS,
@@ -8,6 +9,7 @@ import {
   historyKeyMatches,
   IncompleteTranslationError,
   isLanguageModelProvider,
+  isSupportedImagePath,
   normalizeProvider,
   parseHistoryEntries,
   parseProviderList,
@@ -17,6 +19,7 @@ import {
   ProviderTableRow,
   resolveLanguageDirection,
   searchHistoryEntries,
+  supportsImageTranslation,
   translateText,
   TranslationHistoryEntry,
   TranslationProvider,
@@ -41,7 +44,7 @@ const VISIBLE_PROVIDERS: TranslationProvider[] = ["microsoft", "youdao", "caiyun
 
 // The bundled SDK predates QueryResponse. Keep the supported Wox >= 2.0.4
 // wire fields typed here without adding a runtime dependency or changing the host.
-type TranslationQuery = Query & { Refinements?: Record<string, string> }
+type TranslationQuery = Query & { Refinements?: Record<string, string>; ContextData?: Record<string, string> }
 interface ProviderRefinement {
   Id: string
   Title: string
@@ -118,7 +121,10 @@ async function loadModelRows(ctx: Context): Promise<ProviderTableRow[]> {
       }
       ids.add(row.id)
     }
-    if (changed) await api.SaveSetting(ctx, "llm_provider_table", JSON.stringify(rows), false)
+    if (changed) {
+      const persisted = rows.map(row => ({ ...row, supportsImage: row.supportsImage === undefined ? undefined : String(row.supportsImage) }))
+      await api.SaveSetting(ctx, "llm_provider_table", JSON.stringify(persisted), false)
+    }
     return rows
   })
   providerWrites = update.then(
@@ -240,7 +246,8 @@ function settingsForSource(settings: PluginSettings, source: TranslationSource):
     openaiModel: source.row?.model?.trim() || "",
     temperature: source.row?.temperature?.trim() || undefined,
     reasoningEffort: source.row?.reasoningEffort?.trim() || undefined,
-    requestTimeoutMs: source.row?.requestTimeoutMs?.trim() ? Number(source.row.requestTimeoutMs) : settings.requestTimeoutMs
+    requestTimeoutMs: source.row?.requestTimeoutMs?.trim() ? Number(source.row.requestTimeoutMs) : settings.requestTimeoutMs,
+    supportsImage: source.row?.supportsImage === true
   }
 }
 
@@ -413,13 +420,7 @@ async function buildResultActions(
   direction: Pick<LanguageDirection, "sourceLanguage" | "targetLanguage">
 ): Promise<Result["Actions"]> {
   const actions: Result["Actions"] = [
-    {
-      Name: await t(ctx, "action_copy_translation"),
-      IsDefault: true,
-      Action: async (ctx: Context) => {
-        await api.Copy(ctx, { type: "text", text: translatedText })
-      }
-    },
+    await buildCopyTranslationAction(ctx, translatedText),
     {
       Name: await t(ctx, "action_copy_source"),
       Action: async (ctx: Context) => {
@@ -442,6 +443,16 @@ async function buildResultActions(
   }
 
   return actions.concat(await buildRetryActions(ctx, sourceText, provider, direction, settings))
+}
+
+async function buildCopyTranslationAction(ctx: Context, translatedText: string): Promise<NonNullable<Result["Actions"]>[number]> {
+  return {
+    Name: await t(ctx, "action_copy_translation"),
+    IsDefault: true,
+    Action: async (ctx: Context) => {
+      await api.Copy(ctx, { type: "text", text: translatedText })
+    }
+  }
 }
 
 async function buildRetryActions(
@@ -496,6 +507,121 @@ async function buildTranslationPreview(ctx: Context, translatedText: string, sou
     `- ${await t(ctx, "preview_provider")}: ${providerName}`,
     `- ${await t(ctx, "preview_direction")}: ${direction}`
   ].join("\n")
+}
+
+function imagePreview(imagePath: string): WoxPreview {
+  return { PreviewType: "image", PreviewData: `absolute:${imagePath}`, PreviewProperties: {} }
+}
+
+async function translateImageResult(
+  ctx: Context,
+  resultId: string,
+  imagePath: string,
+  source: TranslationSource,
+  targetLanguage: LanguageCode,
+  settings: PluginSettings,
+  formAction: FormResultAction
+): Promise<void> {
+  const providerSettings = settingsForSource(settings, source)
+  const direction = resolveLanguageDirection("", providerSettings.defaultSourceLanguage, targetLanguage, targetLanguage)
+  const targetLabel = await t(ctx, `lang_${targetLanguage}`)
+  const subtitle = `${basename(imagePath)} · ${source.name} · ${targetLabel}`
+  const pendingTitle = await t(ctx, "translating_title")
+  const updated = await api.UpdateResult(ctx, { Id: resultId, Title: pendingTitle, SubTitle: subtitle, Actions: [] })
+  if (!updated) return
+
+  const previewText = (text: string): WoxPreview => ({ PreviewType: "markdown", PreviewData: collapseExtraBlankLines(text), PreviewProperties: {} })
+  let lastUpdate = 0
+  try {
+    const response = await translateText(source.provider, { text: "", imagePath, direction, settings: providerSettings }, async text => {
+      const now = Date.now()
+      if (now - lastUpdate < 80) return
+      lastUpdate = now
+      const visible = await api.UpdateResult(ctx, { Id: resultId, Title: collapseExtraBlankLines(text), Preview: previewText(text) })
+      if (!visible) throw new Error("Query no longer visible")
+    })
+    const translatedText = response.translatedText
+    const copyAction = await buildCopyTranslationAction(ctx, translatedText)
+    await api.UpdateResult(ctx, {
+      Id: resultId,
+      Title: translatedText,
+      SubTitle: `${subtitle} · ${await t(ctx, "subtitle_enter_to_copy")}`,
+      Preview: previewText(translatedText),
+      Actions: [copyAction, { ...formAction, IsDefault: false }]
+    })
+  } catch (error) {
+    if (error instanceof Error && error.message === "Query no longer visible") return
+    const message = errorMessageForProvider(error, source.provider)
+    await api.Log(ctx, "Error", message)
+    const incomplete = error instanceof IncompleteTranslationError
+    await api.UpdateResult(ctx, {
+      Id: resultId,
+      Title: await t(ctx, incomplete ? "translation_incomplete_title" : "translation_failed_title"),
+      SubTitle: message,
+      Preview: incomplete && error.partialText ? previewText(error.partialText) : imagePreview(imagePath),
+      Actions: [formAction]
+    })
+  }
+}
+
+async function buildImageQueryResults(ctx: Context, filePaths: string[]): Promise<TranslationQueryResponse> {
+  const images = [...new Set(filePaths.filter(isSupportedImagePath))]
+  if (!images.length) return { Results: [], Refinements: [] }
+
+  const settings = await loadSettings(ctx)
+  const sources = translationSources(settings).filter(source => {
+    if (!supportsImageTranslation(source.provider, source.row?.supportsImage)) return false
+    return getMissingConfiguration(source.provider, settingsForSource(settings, source)) === null
+  })
+  const defaultSource = sources.find(source => source.id === settings.defaultSourceId) || sources.find(source => settings.visibleProviders.includes(source.id)) || sources[0]
+  if (!defaultSource) {
+    const [title, subtitle] = await Promise.all([t(ctx, "image_no_model_title"), t(ctx, "image_no_model_subtitle")])
+    return {
+      Results: images.map((imagePath, index) => ({
+        Title: `${title} · ${basename(imagePath)}`,
+        SubTitle: subtitle,
+        Icon: PLUGIN_ICON,
+        Score: 100 - index,
+        Preview: imagePreview(imagePath)
+      })),
+      Refinements: []
+    }
+  }
+
+  const [actionName, modelLabel, languageLabel, languageOptions] = await Promise.all([
+    t(ctx, "image_translate_action"),
+    t(ctx, "image_choose_model"),
+    t(ctx, "image_choose_language"),
+    Promise.all(VALID_LANGUAGE_CODES.filter(value => value !== "auto").map(async value => ({ Value: value, Label: await t(ctx, `lang_${value}`) })))
+  ])
+  const defaultLanguage = settings.defaultTargetLanguage === "auto" ? settings.woxLanguage || "en" : settings.defaultTargetLanguage
+  const form: FormResultAction["Form"] = [
+    { Key: "source", Label: modelLabel, DefaultValue: defaultSource.id, Options: sources.map(source => ({ Value: source.id, Label: source.name })) },
+    { Key: "targetLanguage", Label: languageLabel, DefaultValue: defaultLanguage, Options: languageOptions }
+  ].map(value => ({ Type: "select" as const, Value: { ...value, Style: { Width: 320 } }, DisabledInPlatforms: [], IsPlatformSpecific: false }))
+
+  return {
+    Results: images.map((imagePath, index) => {
+      const formAction: FormResultAction = {
+        Type: "form",
+        Name: actionName,
+        IsDefault: true,
+        PreventHideAfterAction: true,
+        Form: form,
+        OnSubmit: async (ctx, { ResultId, Values }) => {
+          const source = sources.find(source => source.id === Values.source)
+          const targetLanguage = normalizeLanguageCode(Values.targetLanguage)
+          if (!source || targetLanguage === "auto") {
+            await api.Notify(ctx, await t(ctx, "translation_failed_title"))
+            return
+          }
+          await translateImageResult(ctx, ResultId, imagePath, source, targetLanguage, settings, formAction)
+        }
+      }
+      return { Title: basename(imagePath), SubTitle: actionName, Icon: PLUGIN_ICON, Score: 100 - index, Preview: imagePreview(imagePath), Actions: [formAction] }
+    }),
+    Refinements: []
+  }
 }
 
 async function translateProviderResult(
@@ -734,15 +860,26 @@ export const plugin: Omit<Plugin, "query"> & { query: (ctx: Context, query: Tran
   },
 
   query: async (ctx: Context, query: TranslationQuery): Promise<TranslationQueryResponse> => {
+    if (query.Type === "selection" && query.Selection.Type === "file") {
+      return buildImageQueryResults(ctx, query.Selection.FilePaths)
+    }
     const search = query.Type === "selection" ? query.Selection.Text : query.Search
     const settings = await loadSettings(ctx)
-    const historySearch = query.Type === "selection" ? null : parseHistoryQuery(search)
+    const ocrContext = query.Type === "input" ? query.ContextData : undefined
+    const ocrQuery = ocrContext?.["luxtranslate.ocrQuery"]
+    // Wox 编辑查询时沿用 ContextData，只有原查询才能使用交接的 OCR 文字。
+    const ocrText = ocrQuery !== undefined && query.RawQuery.replace(/\r\n/g, "\n") === ocrQuery.replace(/\r\n/g, "\n") ? ocrContext?.["luxtranslate.ocrText"] : undefined
+    const historySearch = query.Type === "selection" || ocrText !== undefined ? null : parseHistoryQuery(search)
     if (historySearch !== null) {
       return { Results: await buildHistoryResults(ctx, historySearch, settings), Refinements: [] }
     }
-    // Selection contents are literal data, even when they begin with a command alias.
+    // 选中文字和 OCR 原文按字面保留。OCR 前缀的翻译选项由发送端单独传入。
     const parsed =
-      query.Type === "selection" ? { provider: settings.defaultProvider, text: search, forcedProvider: false, configurationId: undefined } : parseTranslationQuery(search, settings.defaultProvider)
+      query.Type === "selection"
+        ? { provider: settings.defaultProvider, text: search, forcedProvider: false, configurationId: undefined }
+        : ocrText !== undefined
+          ? { ...parseTranslationQuery(ocrContext?.["luxtranslate.ocrOptions"] || "", settings.defaultProvider), text: ocrText }
+          : parseTranslationQuery(search, settings.defaultProvider)
 
     const selection = await resolveVisibleProviders(ctx, settings, parsed.forcedProvider ? undefined : query.Refinements)
     settings.visibleProviders = selection.providers
