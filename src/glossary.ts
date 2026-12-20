@@ -1,5 +1,6 @@
 import type { Context, Result, ResultAction } from "@wox-launcher/wox-plugin"
 import type { Notebook, Term } from "./notebook"
+import { uid } from "./notebook"
 import { matchTerms } from "./text"
 import { choice, row, textField, type UI } from "./ui"
 
@@ -53,7 +54,8 @@ export function glossaryPage(ui: UI, b: Notebook, filter: string): Result[] {
   const t = ui.say
   const reading = b.reading
   const label = t("本段连读", "Current reading")
-  const sharing = t("启用后只随原文发送命中的词条和适用条件，不发送整本词表。", "When enabled, only matching terms and conditions accompany the source.")
+  const sharing = t("只向支持词表的模型发送命中的词条和条件，不发送整本。/once 可仅翻正文。", "Only matching terms and conditions go to supported models. Use /once for text alone.")
+  const card = (...args: Parameters<typeof row>) => ui.card("lux-" + uid(), row(...args))
   const keywords = filter.toLowerCase().split(/\s+/).filter(Boolean)
   function matches(...parts: string[]) {
     const value = parts.join(" ").toLowerCase()
@@ -97,14 +99,23 @@ export function glossaryPage(ui: UI, b: Notebook, filter: string): Result[] {
 
   const hint = t("在 /terms 后输入作品名、原词、译法或条件筛选。", "Filter after /terms by work, term, translation or condition.")
   const results = [
-    row(b.book ? t("启用中 · ", "Active · ") + b.book : t("作品词表已停用", "Work glossary off"), sharing, sharing + "\n\n" + hint, b.book ? [edit(b.book), enable("")] : [edit("")], 1000)
+    card(
+      b.book ? t("启用中 · ", "Active · ") + b.book : t("作品词表已停用", "Work glossary off"),
+      b.book ? t("回车添加词条", "Enter to add a term") : t("回车新建作品词表", "Enter to create a work glossary"),
+      [sharing, hint, reading?.terms.length ? t("连读时，同名的临时词条优先。", "Reading terms override work terms with the same name.") : ""].filter(Boolean).join("\n\n"),
+      b.book ? [edit(b.book), enable("")] : [edit("")],
+      1000
+    )
   ]
-  if (b.book) results.push(row(t("新建作品词表", "New work glossary"), hint, sharing, [edit("")], 990))
+  if (b.book) results.push(card(t("新建作品词表", "New work glossary"), t("回车填写作品和首条词", "Enter to name the work and add its first term"), sharing, [edit("")], 990))
   for (const book of works(b)) {
     if (book === b.book || !matches(book)) continue
-    results.push(row(t("启用 · ", "Enable · ") + book, sharing, sharing, [enable(book, true), { ...edit(book), IsDefault: false }], 950))
+    results.push(
+      card(t("启用 · ", "Enable · ") + book, t("切换作品 · 下次命中时发送", "Switch work · Send matches next time"), sharing, [enable(book, true), { ...edit(book), IsDefault: false }], 950)
+    )
   }
 
+  let found = 0
   function addTerm(term: Term, temporary: boolean) {
     const owner = temporary ? label : term.book
     if (!matches(owner, term.source, term.target, term.note || "")) return
@@ -119,6 +130,7 @@ export function glossaryPage(ui: UI, b: Notebook, filter: string): Result[] {
         })
       )
     } else {
+      actions.push(ui.copy(term.target, t("复制译法", "Copy translation")))
       if (owner !== b.book) actions.push(enable(owner))
       actions.push(
         ui.form(
@@ -141,11 +153,24 @@ export function glossaryPage(ui: UI, b: Notebook, filter: string): Result[] {
         )
       )
     }
-    results.push(row(title, detail, [title, detail, sharing].join("\n\n"), actions, temporary ? 910 : owner === b.book ? 900 : 800))
+    const status = temporary
+      ? t("仅在本段连读中随命中发送，结束连读时清除。", "Sent on matches only in this reading. Cleared when reading ends.")
+      : owner === b.book
+        ? sharing
+        : t("此作品未启用，词条不会随原文发送。", "This work is off. Its terms are not sent.")
+    const body = [title, term.note, status].filter(Boolean).join("\n\n")
+    results.push(
+      ui.card("lux-" + uid(), row(title, detail, body, actions, temporary ? 910 : owner === b.book ? 900 : 800), {
+        title: owner,
+        subtitle: temporary ? t("临时词条", "Temporary term") : t("回车编辑 · 可在操作菜单中删除", "Enter to edit · Delete in Actions")
+      })
+    )
+    found++
   }
   for (const term of reading?.terms || []) addTerm(term, true)
   for (const term of b.books) addTerm(term, false)
-  if (filter) results.push(row(t("清除筛选", "Clear filter"), filter, "", [ui.link(t("显示全部", "Show all"), "/terms", true)], 700))
+  if (filter)
+    results.push(card(found ? t("清除筛选", "Clear filter") : t("没有匹配的词条", "No matching terms"), filter, hint, [ui.link(t("显示全部", "Show all"), "/terms", true)], found ? 700 : 1100))
   return results
 }
 

@@ -51,7 +51,7 @@ export function contextWindow(lines: ReadingLine[], current: string) {
   return { references, used, at: seam?.at }
 }
 
-// 书签只用于显示。面板保留前面重叠的译文，轻译条优先让新内容落在首行。
+// 书签只用于显示。重合部分保留在任务中，默认突出本屏新句。
 export function readingView(units: Unit[], say: Labels) {
   const start = units.findIndex(u => u.continues)
   if (start <= 0) return
@@ -59,6 +59,5 @@ export function readingView(units: Unit[], say: Labels) {
   const fresh = render(units.slice(start)).trimStart()
   const label = say("从这里接读", "Continue here")
   const preview = render(units.slice(0, start)).trimEnd() + "\n\n── " + label + " ──\n" + fresh
-  const stripLabel = say("接读 · tr /last 看全文", "Continued · tr /last for full text")
-  return { fresh, label, stripLabel, preview, start }
+  return { fresh, label, preview, start }
 }

@@ -35,7 +35,6 @@ export function plan(input: RequestInput, s: Settings, provider: TranslationSour
     to,
     units: prepare(input.text, prior?.at, isIndexProvider(provider.provider)),
     isolated: input.mode === "single",
-    avoid: input.avoid,
     contextKind: reading ? "reading" : undefined,
     title: provider.name,
     continuous: !!reading || input.mode === "read",

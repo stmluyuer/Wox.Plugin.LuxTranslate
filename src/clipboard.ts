@@ -9,7 +9,7 @@ type Copy = (text: string, signal: AbortSignal) => Promise<CopyResult>
 function request(directory: string, write?: { sequence: string; text: string; signal: AbortSignal }) {
   return new Promise<string>(resolve => {
     const deadline = Date.now() + 1500
-    const child = spawn(join(directory, "TranslationOverlay.exe"), [], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true })
+    const child = spawn(join(directory, "ClipboardGuard.exe"), [], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true })
     let committed = false
     let done = false
     const finish = (reply: string) => {

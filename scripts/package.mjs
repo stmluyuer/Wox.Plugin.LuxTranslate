@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { existsSync, renameSync, statSync, unlinkSync } from "node:fs"
 import { join } from "node:path"
-// 与 pnpm run build 走同一条构建路径；只有 Windows 包含新编译的 WinForms 辅助程序。
+// 与 pnpm run build 走同一条构建路径；仅 Windows 包含自动复制用的剪贴板守卫。
 import { dist, files, root } from "./build.mjs"
 
 const windows = process.platform === "win32"

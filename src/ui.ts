@@ -1,4 +1,5 @@
 import type { Context, Result, ResultAction, PublicAPI, PluginSettingDefinitionItem, WoxPreview, Query } from "@wox-launcher/wox-plugin"
+import { card, literal, type CardOptions } from "./view"
 import type { Settings } from "./catalog"
 
 export type Input = Query & { ContextData?: Record<string, string>; Refinements?: Record<string, string>; SessionId?: string }
@@ -14,7 +15,7 @@ export function plain(text: string): WoxPreview {
   return { PreviewType: "text", PreviewData: text, PreviewProperties: {} }
 }
 export function row(title: string, subtitle = "", preview = "", actions: ResultAction[] = [], score = 100): Result {
-  return { Title: brief(title, 170), SubTitle: brief(subtitle, 190), Icon: icon, Score: score, Actions: actions, ...(preview ? { Preview: plain(preview) } : {}) }
+  return { Title: literal(brief(title, 170)), SubTitle: literal(brief(subtitle, 190)), Icon: icon, Score: score, Actions: actions, ...(preview ? { Preview: plain(preview) } : {}) }
 }
 export function textField(Key: string, Label: string, DefaultValue = "", MaxLines = 1): Field {
   return { Type: "textbox", Value: { Key, Label, DefaultValue, MaxLines, Tooltip: "", Suffix: "", Validators: [], Style: { Width: 520 } }, DisabledInPlatforms: [], IsPlatformSpecific: false }
@@ -41,6 +42,14 @@ export class UI {
   }
   constructor(readonly api: PublicAPI) {}
   say: Labels = (cn, en) => (this.zh ? cn : en)
+  private lifetime?: AbortSignal
+  bind(signal: AbortSignal) {
+    this.lifetime = signal
+  }
+  card(id: string, result: Result, options?: CardOptions) {
+    const active = this.lifetime
+    return card(id, result, options, () => !active?.aborted)
+  }
   async go(c: Context, route: string) {
     await this.api.ChangeQuery(c, { QueryType: "input", QueryText: this.trigger + " " + route })
   }
@@ -56,6 +65,9 @@ export class UI {
   async update(c: Context, id: string, patch: Partial<Result>) {
     if (!id) return false
     try {
+      if (patch.Preview?.PreviewType === "text" && patch.Title && patch.Actions) {
+        patch = this.card(id, patch as Result)
+      }
       const live = this.liveRows.get(id)
       if (live && live !== patch) {
         const { Title, SubTitle, Preview, Tails, Actions, Icon } = patch

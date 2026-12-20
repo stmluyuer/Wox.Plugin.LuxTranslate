@@ -5,8 +5,6 @@ import { DEFAULT_SETTINGS, isValidLanguageCode, LanguageCode, parseProviderTable
 export interface Settings extends PluginSettings {
   display: "panel" | "bar" | "copy"
   ocrDisplay: "auto" | "panel" | "bar" | "copy"
-  position: "cursor" | "top" | "bottom"
-  durationMs: number
   rememberRecent: boolean
 }
 
@@ -44,8 +42,6 @@ const KEYS = [
   "lux3_enable_speech_playback",
   "lux3_quick_display",
   "lux3_ocr_display",
-  "lux3_bar_position",
-  "lux3_bar_duration_ms",
   "lux3_remember_recent"
 ]
 const BUILTINS: TranslationProvider[] = ["index9", "index35", "microsoft", "youdao", "caiyun"]
@@ -236,8 +232,6 @@ export class Catalog {
       historyLimit: Number.isSafeInteger(historyLimit) && historyLimit >= 0 ? historyLimit : 0,
       ocrDisplay: values.lux3_ocr_display === "panel" || values.lux3_ocr_display === "bar" || values.lux3_ocr_display === "copy" ? values.lux3_ocr_display : "auto",
       display: values.lux3_quick_display === "copy" || values.lux3_quick_display === "bar" ? values.lux3_quick_display : "panel",
-      position: values.lux3_bar_position === "top" || values.lux3_bar_position === "bottom" ? values.lux3_bar_position : "cursor",
-      durationMs: milliseconds(values.lux3_bar_duration_ms, 5000, 0),
       rememberRecent: values.lux3_remember_recent !== "false"
     }
     return settings

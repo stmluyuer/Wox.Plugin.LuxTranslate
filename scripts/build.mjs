@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process"
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from "node:fs"
 import { createRequire } from "node:module"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -26,7 +27,7 @@ const windows = process.platform === "win32"
 const options = { cwd: root, stdio: "inherit", windowsHide: true }
 const assets = ["plugin.json", "images/app.svg", "LICENSE"]
 export const files = ["index.js", ...assets]
-if (windows) files.push("TranslationOverlay.exe")
+if (windows) files.push("ClipboardGuard.exe")
 
 // 从本轮编译结果组装干净的目录。构建失败保留上次 dist，不从旧目录复用任何资源。
 const work = mkdtempSync(join(root, ".lux-build-"))
@@ -35,7 +36,10 @@ const previous = join(work, "previous")
 let promoted = false
 try {
   const bundle = join(work, "bundle")
-  execFileSync(process.execPath, [require.resolve("@vercel/ncc/dist/ncc/cli.js"), "build", "src/index.ts", "-o", bundle, "--minify"], options)
+  const args = [require.resolve("@vercel/ncc/dist/ncc/cli.js"), "build", "src/index.ts", "-o", bundle, "--minify"]
+  // ncc 默认在系统临时目录缓存；webpack 不允许 cacheDirectory 路径含「!」。
+  if (tmpdir().includes("!")) args.push("--no-cache")
+  execFileSync(process.execPath, args, options)
   mkdirSync(join(output, "images"), { recursive: true })
   copyFileSync(join(bundle, "index.js"), join(output, "index.js"))
   for (const asset of assets) copyFileSync(join(root, asset), join(output, asset))
@@ -47,14 +51,13 @@ try {
     if (!csc) throw new Error("Windows .NET Framework C# compiler not found.")
     execFileSync(csc, [
       "/nologo",
+      "/noconfig",
       "/target:winexe",
       "/optimize+",
       "/codepage:65001",
       "/utf8output",
-      "/r:System.Drawing.dll",
-      "/r:System.Windows.Forms.dll",
-      "/out:" + join(output, "TranslationOverlay.exe"),
-      join(root, "src", "overlay", "TranslationOverlay.cs")
+      "/out:" + join(output, "ClipboardGuard.exe"),
+      join(root, "src", "clipboard", "ClipboardGuard.cs")
     ], options)
   }
   for (const name of files) {

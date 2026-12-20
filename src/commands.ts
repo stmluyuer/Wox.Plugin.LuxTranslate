@@ -14,7 +14,6 @@ export interface RequestInput {
   origin: "input" | "selection" | "ocr"
   explicit: boolean
   attachmentKey?: string
-  avoid?: { x: number; y: number; width: number; height: number }
 }
 const commands: Record<string, Page> = {
   help: "help",
@@ -69,8 +68,7 @@ export function inputOf(q: Input): RequestInput {
       literal = true
       if (command !== "text") {
         input.origin = "ocr"
-        const rect = /^ocr:(-?\d{1,7}),(-?\d{1,7}),(\d{1,6}),(\d{1,6})$/.exec(command)
-        if (rect && +rect[3] > 0 && +rect[4] > 0) input.avoid = { x: +rect[1], y: +rect[2], width: +rect[3], height: +rect[4] }
+        // 仍接受旧 OCR 的坐标前缀，但不保留位置；原生窗口由 Wox 自己布局。
       }
       src = src.slice(match[0].length)
       break

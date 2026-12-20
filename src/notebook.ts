@@ -56,7 +56,6 @@ export interface Edition {
   ambiguous?: boolean
   unchanged?: boolean
   separate?: boolean
-  avoid?: { x: number; y: number; width: number; height: number }
 }
 export interface Entry {
   id: string
@@ -281,7 +280,6 @@ export class Notebook {
           alternative: undefined,
           previousTarget: undefined,
           ambiguous: undefined,
-          avoid: undefined,
           units: e.units.map(u => ({
             ...u,
             usage: u.usage && { keys: u.usage.keys },

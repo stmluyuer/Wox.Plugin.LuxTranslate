@@ -4,11 +4,9 @@
 
 Type `tr` followed by the original text in [Wox](https://github.com/Wox-launcher/Wox). Read the first translation, then add context or refine a single passage without retyping the rest.
 
-**1.0.2 development build · Wox 2.5.2+ · Node.js** · [Upgrade and rollback](#upgrade) · [Published versions](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/releases) · [Report an issue](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/issues)
+**1.1.0 · WoxView · Wox 2.5.2+ · Node.js** · [Upgrade and rollback](#upgrade) · [Published versions](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/releases) · [Report an issue](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/issues)
 
-![Example Windows strip with a translated sentence about a fix plan](screenshots/strip-en.png)
-
-*The Windows strip in 1.0, rendered with sample text. Open `tr /last` to compare the translation with the source in Wox.*
+**Read the result in Wox.** A short translation fits in one row. Expand its preview to add context. Screenshots open for reading, and longer passages can use a section list. Use `tr`, not `luxlab`. No floating strip or separate reader is opened.
 
 ## Try it: a bolt for a crossbow or a screw?
 
@@ -16,7 +14,11 @@ Type `tr` followed by the original text in [Wox](https://github.com/Wox-launcher
 2. Press **Enter** to copy a finished translation. Press **Ctrl+G** to add `Ammo for crossbows.` as context. Only the selected source is retranslated; the reference is not part of the output. **Ctrl+Shift+G** sends the source and note directly to 35B in one request.
 3. **Ctrl+J** requests a separate **Index-Translate-35B-A3B** translation of the selected source. **Ctrl+Enter** adopts the alternative. Adopt independent edits in any order. Undo just one section there, or undo the last adoption from the full result. Overlapping edits require confirmation; a passage that can no longer be isolated won't overwrite a merged one.
 
-Open more actions with **Alt+J** on Windows to correct the source, adjust the direction or tone, look up a word in context, specify a name or pin a comparison window. In the pinned reader, click either side to highlight matching passages. Click or select source text to preview a word or phrase. Only pressing the labelled provider button sends that selection and its sentence. For longer texts, use the section view to revise one passage. If sentence boundaries do not match, larger units stay together. Interrupted translations can resume from unfinished sections.
+## Working in the preview
+
+- **Words in context:** Try `tr I left the bank and sat on the river bank.` In an authorized Bilibili result click each bank in the source. Each new occurrence sends its sentence with position markers to 9B. Reusing the same result at that position makes no extra request. A unique exact match is highlighted without changing the translation. Use a section for longer texts, or the action menu for a phrase.
+- **Revisions:** Add context or correct the source without leaving Wox. Check the destination shown next to the form. Copy a candidate without adopting it, adopt it or undo. Click highlighted phrases like `by 30%` and `to 30%` for a local note. Additional actions cover tone, direction and terminology.
+- **Long texts:** The list initially shows up to 12 translatable sections. Navigate inside the preview using Contents, or open the paginated section comparison. Uncertain boundaries stay together. If translation stops, work on finished sections and resume the remaining text from the whole result. Copying completed passages is distinct from copying the whole translation.
 
 ## Queries
 
@@ -26,7 +28,7 @@ Open more actions with **Alt+J** on Windows to correct the source, adjust the di
 | `tr /text /help` | Translate literal text starting with a slash |
 | `tr /pro /ja:zh 手紙` | Japanese to Chinese, 35B only. `/9` selects 9B |
 | `tr /write /:en 我们会在周一前给出方案。` | Write for a recipient in the chosen language |
-| `tr /bar Hello`, `tr /copy Hello`, `tr /panel Hello` | Use the strip, clipboard or panel once. For typed input press Enter to send for strip or clipboard |
+| `tr /bar Hello`, `tr /copy Hello`, `tr /panel Hello` | Expand the preview, auto-copy or use adaptive layout. Typed auto-copy needs confirmation |
 | `tr /last`, `tr /recent` | Reopen the last result or the last two without a new request |
 | `tr /read`, `tr /once Hello` | Manage reading; `/once` sends the current text only, bypassing prior context and glossaries without updating the reading session |
 | `tr /book Hello` | Bypass reading but keep the active work glossary (formerly the behavior of `/once`) |
@@ -38,19 +40,18 @@ For a one-off provider choice, try `tr /microsoft Hello`. Unknown slash commands
 
 Typed input uses the Wox interface language and paired language for automatic direction. Selections and explicit OCR input default to the reading language. Set a fixed direction in settings or override it with `/en:zh` or `/:ja`. Select multiple providers explicitly with **Ctrl+F**; an empty filter uses the default. Saved multi-provider selections take precedence. On the first multi-provider prompt, press **Ctrl+9** to send only the current source to 9B without changing the filter. Use `tr /9 /read text` to read with 9B.
 
-## Selection, screenshots and the strip
+## Selections and screenshots
 
-- A Wox quick query can use `tr /text {wox:selected_text}`. After granting text access, use the silent query `tr /bar /text {wox:selected_text}` for a non-focusing strip. The strip and pinned reader use built-in Windows components on demand. Adjust position and duration in settings. While a capture is running or the strip is visible, `tr /last` opens the full result even with both recent results and history disabled. With both off, the result is released when viewing ends. `tr /hide` only closes the strip.
-- **[Screenshot OCR](https://github.com/stmluyuer/Wox.Plugin.ScreenshotOCR) is optional.** You can translate text without it. Existing `ocr tr` bindings work. Compatible builds can identify recognized text and pass reliable selection bounds from its built-in selector. The strip avoids that area when possible. Without bounds it uses the usual position. No image or file path is passed. On Windows, automatic mode prefers the strip for a single provider and the panel for comparisons. The screenshot display setting overrides this.
-- **Read longer captures as they finish.** For a single provider with multiple request groups, the strip shows verified passages as “Translating” and updates the same window. A title alone, unverified text or a single batch may still need to wait. Explicit warnings and exceptions can delay a preview until the conditions are translated. Interrupted conditions are flagged. This wording check cannot detect every implied restriction. An excerpt is labelled and never copied as the full translation.
-- **Reopen, hide or cancel.** During a capture, `tr /last` follows the same translation in the panel without another request. `tr /hide` leaves translation running. Enter `tr /cancel` and press Enter to cancel a single-provider capture. A new capture supersedes the old one. If interrupted, use Resume on the saved result to request only unfinished parts.
+- Bind a Wox query hotkey to `tr /text {wox:selected_text}`. Existing `tr`, `/bar` and screenshot hotkeys still work. Silent queries that need a preview hand off to the launcher without sending twice.
+- **[Screenshot OCR](https://github.com/stmluyuer/Wox.Plugin.ScreenshotOCR) is optional.** Keep using `ocr tr`. Only recognized text goes to translation. Older handoffs with coordinates are recognized; Wox handles positioning. No image, path or coordinates are sent with the text.
+- **Progress and recovery:** Typed text can show a streaming draft. Multi-group screenshot translations preview checked passages, waiting for qualifying conditions. Esc or `tr /hide` hides Wox. A confirmed single-provider capture can continue. Follow it with `tr /last`; confirm `tr /cancel` to stop. The next capture replaces it. With both recent results and history off, completed results do not persist after leaving the task.
 - **Auto-copy:** On Windows the helper checks clipboard sequence numbers before translation and again before writing. No reading clipboard contents or monitoring changes. If the clipboard changed or cannot be checked (including other platforms), copy manually instead. Manual copy is unchanged.
 - Choose **Capture a reference** to request one matching capture. Review the reference within 90 seconds before sending, refine with 35B, cancel or translate separately. Ordinary input is never intercepted. There is no clipboard watcher. Older combinations still use plain text. For older OCR, use `tr /ocr` to signal reading input or paste a captured reference into `tr /attach`.
 - **Direct image translation is separate.** Paste or drop a PNG, JPEG or WebP image up to 5 MiB into Wox. Select a compatible recipient and language. Submitting sends the full image. Text authorization does not authorize images.
 
 ## Context, storage and providers
 
-Ordinary translations do not include previous results. Continuous reading sends up to 360 characters of complete trailing sentences from the last two sources with the first group only. A reliable overlap starts the strip at the new content. The panel marks the reading position and copying the full result preserves repeated text. Remove one, start a new passage or end the session. Adopting or undoing a source correction updates any active reference to that entry. When a continuation could reverse the meaning, both readings can be displayed and copied separately without changing the earlier result. A detected change of application or an idle interval pauses context. Switching tabs in the same window is not always detectable; use `/once` for unrelated text.
+Ordinary translations do not include previous results. Continuous reading sends up to 360 characters of complete trailing sentences from the last two sources with the first group only. A reliable overlap emphasizes the new lines. Copy the new text by default, or expand and copy the entire screen, including overlap. Remove one, start a new passage or end the session. Adopting or undoing a source correction updates any active reference to that entry. When a continuation could reverse the meaning, both readings can be displayed and copied separately without changing the earlier result. A detected change of application or an idle interval pauses context. Switching tabs in the same window is not always detectable; use `/once` for unrelated text.
 
 When a name and description were translated as a pair, refining the name shows and uses that description as context with the same service. No other adjacent passage is added automatically. Edit or clear context with Ctrl+G. The panel distinguishes original and corrected context. History omits temporary references, terms and tone instructions; missing evidence is flagged rather than replaced with another work’s glossary.
 
@@ -73,12 +74,10 @@ This is a usage example. Exact wording depends on the service.
 
 ## Installation, upgrade and rollback
 
-**1.0 is a breaking upgrade with no settings migration.** The plugin ID, `tr` keyword and repository stay the same. The store and releases may still carry an earlier version.
-
-- **Install:** Enable the Node.js runtime in Wox 2.5.2 or newer. Open this version’s `wox.plugin.luxtranslate.wox` and confirm installation in Wox. Keep the old installer or version directory if you may need to roll back.
-- **Start fresh:** Use a regular query to confirm the text recipient. Bilibili 9B is the sole default. The optional 35B model shares the same service’s text permission. Previous filters, keys, languages, display preferences and permissions are not inherited. Set up any additional providers, glossaries or long-term history again.
-- **Data:** Version 1.0 uses a separate set of settings and records. Old keys, glossaries and history remain untouched and are not read, migrated or cleared. Keyboard bindings are not edited. Replace obsolete aliases such as `/quick` and `/ms` in your queries with `/9` and `/microsoft` as needed.
-- **Roll back:** Quit Wox. If the previous directory is still installed, move only `263fa95c-db99-4dc8-be68-784b5ae421f8@1.0.2` out of the Wox plugins folder and restart Wox. Otherwise reinstall the old package. No data deletion or OCR downgrade is required. Older versions may not read 1.0 data.
+- **Install:** Enable Node.js in Wox 2.5.2 or newer. Open this version's `wox.plugin.luxtranslate.wox` and confirm. Keep the old installer or version directory for rollback. The store may carry an earlier version.
+- **From 1.0:** Same plugin ID, settings, text permissions, glossaries and history. The former strip option expands the Wox preview. Old position and duration settings are ignored. No hotkey changes or OCR upgrade required.
+- **From before 1.0:** Legacy keys, permissions, terms and history are not imported or removed. Confirm the destination and configure any providers you need. Replace aliases like `/quick` and `/ms` with `/9` and `/microsoft`.
+- **Rollback:** Quit Wox. If the old directory is still installed, move only `263fa95c-db99-4dc8-be68-784b5ae421f8@1.1.0` out of the plugins folder and restart Wox. Otherwise reinstall the old package. Do not delete user data.
 
 ## Build from source
 
@@ -89,7 +88,7 @@ pnpm install --frozen-lockfile
 pnpm run package
 ```
 
-`pnpm run build` writes to `dist/` only. `pnpm run package` (or `make package`) builds and packages the plugin, keeping `dist/`. The Windows build uses the system .NET Framework C# compiler for `TranslationOverlay.exe`. Use the stable filename `wox.plugin.luxtranslate.wox` for the store’s `latest/download` link, with the version in the manifest and release. Non-Windows builds create `wox.plugin.luxtranslate-portable.wox` without the Windows helper; this is not a replacement for the release artifact.
+`pnpm run build` writes to `dist/` only. `pnpm run package` (or `make package`) builds and packages the plugin, keeping `dist/`. The Windows build uses the system .NET Framework C# compiler for `ClipboardGuard.exe`, a nonvisual helper used only for automatic copying. Use the stable filename `wox.plugin.luxtranslate.wox` for the store’s `latest/download` link, with the version in the manifest and release. Non-Windows builds create `wox.plugin.luxtranslate-portable.wox` without the Windows helper; this is not a replacement for the release artifact.
 
 ## AI Assistance Disclosure
 

@@ -13,7 +13,8 @@ import {
   supportsImageTranslation,
   translateText
 } from "./translate"
-import { UI, choice, row, plain } from "./ui"
+import { uid } from "./notebook"
+import { UI, choice, row } from "./ui"
 
 function destination(source: TranslationSource): string {
   if (isIndexProvider(source.provider)) return source.name
@@ -53,11 +54,13 @@ export async function imageResults(ctx: Context, ui: UI, settings: Settings, pat
   const labelFor = (code: string) => languages.find(([value]) => value === code)?.[1] || code
 
   return images.map((imagePath, index) => {
+    const id = "lux-" + uid()
     const name = basename(imagePath)
     const preview: WoxPreview = { PreviewType: "image", PreviewData: "absolute:" + imagePath, PreviewProperties: {} }
-    const result = { ...row(name, "", "", [], 100 - index), Preview: preview }
+    // 未确认前保留宿主的本地图片预览，只有明确提交本张图片的表单才允许上传。
+    const result = { ...row(name, "", "", [], 100 - index), Id: id, Preview: preview }
     if (!initial) {
-      return { ...result, SubTitle: ui.say("请先在设置中选择支持图片输入的模型", "Choose a model with image input in Settings") }
+      return { ...result, SubTitle: ui.say("未发送 · 请在设置中选择支持图片输入的模型", "Not sent · Select an image model in Settings") }
     }
 
     let version = 0
@@ -67,14 +70,14 @@ export async function imageResults(ctx: Context, ui: UI, settings: Settings, pat
       const fields = [
         choice(
           "source",
-          ui.say("提交后发送整张图片给", "Send the full image on submit to"),
+          ui.say("仅本次 · 提交后发送整张图片给", "This request only · Submit the full image to"),
           options.map(item => [item.source.id, item.label]),
           sourceId
         ),
         choice("targetLanguage", ui.say("目标语言", "Translate into"), languages, language)
       ]
       return ui.form(
-        ui.say("发送本张图片并翻译", "Send this image for translation"),
+        ui.say("选择接收方并确认上传…", "Choose recipient and confirm upload…"),
         fields,
         async (c, id, values) => {
           if (signal.aborted || version !== current) return
@@ -85,37 +88,46 @@ export async function imageResults(ctx: Context, ui: UI, settings: Settings, pat
             return
           }
           // 同一表单只能消费一次。重试创建新表单，保留刚才选择的接收方，不能悄悄换回默认来源。
-          version++
+          const request = ++version
+          const currentRequest = () => !signal.aborted && version === request
           const { source, config, label } = selected
           const subtitle = [label, labelFor(language), name].join(" · ")
           const pending = ui.say("正在翻译图片…", "Translating image…")
-          if (!(await ui.update(c, id, { Title: pending, SubTitle: subtitle, Preview: preview, Actions: [] })) || signal.aborted) return
+          const progressCard = (value: string) => ui.card(id, row(pending, subtitle, value), { actions: [] })
+          if (!(await ui.update(c, id, progressCard(""))) || !currentRequest()) return
+
+          // 在原行切换本地原图和译文，重试仍须重新提交，切换本身不产生请求。
+          function finish(title: string, body: string, actions: ResultAction[], caption: string) {
+            const show = (ctx: Context, image: boolean): Promise<unknown> => {
+              if (!currentRequest()) return Promise.resolve()
+              const toggle = ui.action(image ? ui.say("查看译文", "View translation") : ui.say("查看原图", "View image"), next => show(next, !image))
+              const item = row(title, subtitle, body, [...actions, toggle])
+              return ui.update(ctx, id, image ? { ...item, Preview: preview } : ui.card(id, item, { title: caption }))
+            }
+            return show(c, false)
+          }
 
           const direction = resolveLanguageDirection("", settings.defaultSourceLanguage, language, language)
           let partial = ""
           let lastUpdate = 0
-          let visible = true
+          const progress = ui.progress(c, id, currentRequest)
           try {
             const response = await translateText(source.provider, { text: "", imagePath, direction, settings: config, options: { signal } }, async text => {
-              if (signal.aborted) throw new Error("Query no longer visible")
+              if (!currentRequest()) throw new Error("Query no longer visible")
               partial = text
               if (Date.now() - lastUpdate < 100) return
               lastUpdate = Date.now()
-              visible = await ui.update(c, id, { Preview: plain(text) })
-              if (!visible) throw new Error("Query no longer visible")
+              progress.publish(progressCard(text))
             })
-            if (signal.aborted || !visible) return
+            await progress.flush()
+            if (!currentRequest()) return
             const text = response.translatedText
             if (!text.trim()) throw new Error("Empty image translation")
             previous = { text, label: subtitle }
-            await ui.update(c, id, {
-              Title: text,
-              SubTitle: subtitle,
-              Preview: plain(text),
-              Actions: [ui.copy(text, ui.say("复制译文", "Copy translation"), true), form(source.id, language, false)]
-            })
+            await finish(text, text, [ui.copy(text, ui.say("复制译文", "Copy translation"), true), form(source.id, language, false)], ui.say("图片译文", "Image translation"))
           } catch (error) {
-            if (signal.aborted || !visible) return
+            await progress.flush()
+            if (!currentRequest()) return
             if (error instanceof IncompleteTranslationError && error.partialText) partial = error.partialText
             const actions = [form(source.id, language, true)]
             const lines: string[] = []
@@ -127,14 +139,9 @@ export async function imageResults(ctx: Context, ui: UI, settings: Settings, pat
               lines.push(ui.say("上次译文 · ", "Previous translation · ") + previous.label + "\n" + previous.text)
               actions.push(ui.copy(previous.text, ui.say("复制上次译文", "Copy previous translation"), false))
             }
-            await ui.update(c, id, {
-              Title: partial
-                ? ui.say("图片翻译中断，可重新提交", "Image translation interrupted. Submit again to retry.")
-                : ui.say("图片未译出，请检查图片（最大 5 MiB）和在线服务", "No translation. Check the image (up to 5 MiB) and provider."),
-              SubTitle: subtitle,
-              Preview: lines.length ? plain(lines.join("\n\n")) : preview,
-              Actions: actions
-            })
+            const title = partial ? ui.say("图片翻译中断", "Image translation interrupted") : ui.say("图片未译出", "No image translation")
+            lines.unshift(ui.say("请检查图片（最大 5 MiB）和在线服务。回车重新确认上传。", "Check the image (up to 5 MiB) and service. Press Enter to review the upload again."))
+            await finish(title, lines.join("\n\n"), actions, title)
           }
         },
         primary
@@ -143,7 +150,7 @@ export async function imageResults(ctx: Context, ui: UI, settings: Settings, pat
 
     return {
       ...result,
-      SubTitle: ui.say("提交后发送整张图片 · ", "Send full image on submit · ") + initial.label + " → " + labelFor(target),
+      SubTitle: ui.say("未上传 · 回车确认整张图片的接收方 · ", "Not sent · Enter to review full image upload · ") + initial.label + " → " + labelFor(target),
       Actions: [form(initial.source.id, target, true)]
     }
   })
