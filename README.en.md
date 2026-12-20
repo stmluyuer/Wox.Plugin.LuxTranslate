@@ -46,7 +46,7 @@ Typed input uses the Wox interface language and paired language for automatic di
 - **[Screenshot OCR](https://github.com/stmluyuer/Wox.Plugin.ScreenshotOCR) is optional.** Keep using `ocr tr`. Only recognized text goes to translation. Older handoffs with coordinates are recognized; Wox handles positioning. No image, path or coordinates are sent with the text.
 - **Progress and recovery:** Typed text can show a streaming draft. Multi-group screenshot translations preview checked passages, waiting for qualifying conditions. Esc or `tr /hide` hides Wox. A confirmed single-provider capture can continue. Follow it with `tr /last`; confirm `tr /cancel` to stop. The next capture replaces it. With both recent results and history off, completed results do not persist after leaving the task.
 - **Auto-copy:** On Windows the helper checks clipboard sequence numbers before translation and again before writing. No reading clipboard contents or monitoring changes. If the clipboard changed or cannot be checked (including other platforms), copy manually instead. Manual copy is unchanged.
-- Choose **Capture a reference** to request one matching capture. Review the reference within 90 seconds before sending, refine with 35B, cancel or translate separately. Ordinary input is never intercepted. There is no clipboard watcher. Older combinations still use plain text. For older OCR, use `tr /ocr` to signal reading input or paste a captured reference into `tr /attach`.
+- With Screenshot OCR 1.1.x, choose **Capture a reference** to request one matching capture. Review the reference within 90 seconds before sending, refine with 35B, cancel or translate separately. Ordinary input is never intercepted. There is no clipboard watcher. Mixed installations with older or internal test builds may require manual handoff. If OCR doesn't mark the source, use `tr /ocr` to signal reading input or paste a captured reference into `tr /attach`.
 - **Direct image translation is separate.** Paste or drop a PNG, JPEG or WebP image up to 5 MiB into Wox. Select a compatible recipient and language. Submitting sends the full image. Text authorization does not authorize images.
 
 ## Context, storage and providers
@@ -75,8 +75,8 @@ This is a usage example. Exact wording depends on the service.
 ## Installation, upgrade and rollback
 
 - **Install:** Enable Node.js in Wox 2.5.2 or newer. Open this version's `wox.plugin.luxtranslate.wox` and confirm. Keep the old installer or version directory for rollback. The store may carry an earlier version.
-- **From 1.0:** Same plugin ID, settings, text permissions, glossaries and history. The former strip option expands the Wox preview. Old position and duration settings are ignored. No hotkey changes or OCR upgrade required.
-- **From before 1.0:** Legacy keys, permissions, terms and history are not imported or removed. Confirm the destination and configure any providers you need. Replace aliases like `/quick` and `/ms` with `/9` and `/microsoft`.
+- **Used an internal 2.x build?** Wox prioritizes the higher version for the same plugin ID. Quit Wox and back up all LuxTranslate `@2.x` directories outside the plugins folder before installing 1.1.0. Leave user data in place. Version 1.1.0 keeps settings, text permissions, glossaries and history from internal builds 2.2 and 2.3. The former strip option expands the Wox preview. Old position and duration settings are ignored.
+- **From 0.1.x or internal builds 2.0 and 2.1:** Legacy keys, permissions, terms and history are not imported or removed. Confirm the destination and configure any providers you need. Replace aliases like `/quick` and `/ms` with `/9` and `/microsoft`.
 - **Rollback:** Quit Wox. If the old directory is still installed, move only `263fa95c-db99-4dc8-be68-784b5ae421f8@1.1.0` out of the plugins folder and restart Wox. Otherwise reinstall the old package. Do not delete user data.
 
 ## Build from source
