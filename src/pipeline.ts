@@ -6,6 +6,9 @@ import { isLanguageModelProvider, type LanguageCode, getMissingConfiguration, de
 import type { Labels } from "./ui"
 import { itemParts, continuation, strictWeekday } from "./meaning"
 import { isIndexProvider } from "./translate"
+import { contextWindow } from "./continuity"
+import { revision } from "./revisions"
+import { qualifierEnd, waitingOnQualifier } from "./qualifiers"
 
 export function fixedDirection(from: LanguageCode, to: LanguageCode) {
   return resolveLanguageDirection("", from, to, to)
@@ -23,24 +26,48 @@ export function plan(input: RequestInput, s: Settings, provider: TranslationSour
   const fallback = input.mode === "write" ? pair : read ? lang : normal.targetLanguage
   const to = input.target ?? reading?.to ?? (s.defaultTargetLanguage === "auto" ? fallback : s.defaultTargetLanguage)
   const allows = isLanguageModelProvider(provider.provider)
+  const prior = allows && reading && input.mode !== "single" ? contextWindow(reading.lines, input.text) : undefined
   return {
     owner: provider.id,
     providerName: provider.name,
     origin: originFor(provider),
     from,
     to,
-    units: prepare(input.text),
+    units: prepare(input.text, prior?.at, isIndexProvider(provider.provider)),
+    isolated: input.mode === "single",
     avoid: input.avoid,
     contextKind: reading ? "reading" : undefined,
     title: provider.name,
     continuous: !!reading || input.mode === "read",
     task: input.mode === "write" ? "write" : "translate",
-    references: allows && reading ? reading.lines.map(l => l.text) : [],
-    terms: allows ? matchTerms(input.text, terms) : []
+    references: prior?.references ?? [],
+    link: reading && prior?.used.length ? { session: reading.session, lines: prior.used } : undefined,
+    terms: allows && input.mode !== "single" ? matchTerms(input.text, terms) : []
   }
 }
-export function prepare(text: string): Unit[] {
-  return splitText(text).map(({ text: source, before, literal }) => (literal ? { before, source, text: source, fixed: true } : { before, source, text: "", pending: true }))
+export function prepare(text: string, at?: number, batch = false): Unit[] {
+  const units: Unit[] = splitText(text).map(({ text: source, before, literal }) => (literal ? { before, source, text: source, fixed: true } : { before, source, text: "", pending: true }))
+  if (!at) return units
+  let offset = 0
+  for (const u of units) {
+    if (offset <= at && at <= offset + u.before.length && !u.fixed) {
+      u.continues = true
+      return units
+    }
+    offset += u.before.length + u.source.length
+  }
+  // 同段内的换屏只在能同批翻完时标记，不为了书签多发请求、打断代码块或改动占位符。
+  if (batch && units.length === 1 && units[0].pending) {
+    const left = text.slice(0, at).trimEnd()
+    const head = prepare(left)
+    const tail = prepare(text.slice(left.length))
+    const split = [...head, ...tail]
+    if (head.length && tail.length && split.every(u => u.pending) && passage(split, 0, true).length === split.length) {
+      tail[0].continues = true
+      return split
+    }
+  }
+  return units
 }
 
 export function describeFailure(err: unknown, say: Labels) {
@@ -108,12 +135,16 @@ export async function execute(e: Edition, s: Settings, p: TranslationSource, sig
     return
   }
   const work = e.units.slice()
+  // 下标只针对本次分块，不能拿 alignText 拆句后的位置和它比较。限制没到齐时，
+  // 连面板的未校验流片段都不可抢先展示操作本身。
+  const through = qualifierEnd(work)
   const batch = isIndexProvider(p.provider) && !e.separate
   const built: Unit[] = []
+  let omitReading = false
   function append(unit: Unit, translation: string) {
     const final = e.to === "en" && e.task === "write" ? strictWeekday(unit.source, translation) : translation
     alignText(unit.source, final).forEach((part, idx) => {
-      built.push({ before: idx === 0 ? unit.before : "", source: part.source, text: part.translation })
+      built.push({ before: idx === 0 ? unit.before : "", source: part.source, text: part.translation, continues: (idx === 0 && unit.continues) || undefined, noContext: omitReading || undefined })
     })
   }
   let index = 0
@@ -146,11 +177,14 @@ export async function execute(e: Edition, s: Settings, p: TranslationSource, sig
       const explanation = item ? unit.source.slice(firstLine.length).trim() : ""
       const packet = protectText(item?.name ?? unit.source)
       const description = explanation ? protectText(explanation) : undefined
-      const lastRef = e.references[e.references.length - 1]
+      // 上屏只衔接开头这一组；用户手工指定的参考资料不受此限制。续译不得重发前文。
+      omitReading = !!e.link && built.some(u => !u.fixed)
+      const references = omitReading ? [] : e.references
+      const lastRef = references[references.length - 1]
       const combined = indexService && work.length === 1 && lastRef && e.contextKind === "reading" && unit.source === packet.text ? continuation(lastRef, unit.source) : undefined
       protectedBody = !!combined || group.length > 1 || packet.text !== unit.source
       const originals = group.length > 1 ? group.map(part => part.source).join("\n") : unit.source
-      const purpose = combined ? "continuation" : item ? "context" : e.references.length ? e.contextKind ?? "context" : undefined
+      const purpose = combined ? "continuation" : item ? "context" : references.length ? e.contextKind ?? "context" : undefined
       let received = false
       event?.("request")
       const output = await translateText(
@@ -166,7 +200,7 @@ export async function execute(e: Edition, s: Settings, p: TranslationSource, sig
                   : packet.text,
           settings,
           direction: fixedDirection(e.from, e.to),
-          options: { signal, purpose, references: combined ? [] : e.references, terms: matchTerms(originals, e.terms), task: e.task, tone: e.tone }
+          options: { signal, purpose, references: combined ? [] : references, terms: matchTerms(originals, e.terms), task: e.task, tone: e.tone }
         },
         async partial => {
           if (signal.aborted) return
@@ -174,7 +208,7 @@ export async function execute(e: Edition, s: Settings, p: TranslationSource, sig
             received = true
             event?.("response")
           }
-          if (protectedBody || Date.now() - last < 120) return
+          if (index <= through || protectedBody || Date.now() - last < 120) return
           last = Date.now()
           onProgress((built.map(u => u.before + u.text).join("") + unit.before + partial).trimStart(), "fragment")
         }
@@ -215,27 +249,34 @@ export async function execute(e: Edition, s: Settings, p: TranslationSource, sig
         let final = packet.restore(translated)
         if (item && final) {
           final = final.replace(/\s*[×✕]\s*\d+\s*$/, "") + item.suffix
-          if (detail && !separateTitle) final += (unit.source.slice(firstLine.length).match(/^\s*/)?.[0] || "\n") + detail
         }
         if (!final) throw new Error("Empty translation")
         // 即使原文没有占位符，也不能把模型凭空补出的控制标记当作已校验正文。
         if (!unit.source.includes("[[LX") && (final.includes("[[LX") || detail.includes("[[LX") || e.alternative?.includes("[[LX"))) {
           throw new Error("Translation changed protected markers")
         }
-        append(work[index], final)
-        if (separateTitle) append(work[++index], detail)
+        if (detail) {
+          // 相隔一行或一个自然段的物品说明使用同一组证据，不把说明并入名称的复制范围。
+          const gap = unit.source.slice(firstLine.length).match(/^\s*/)?.[0] || "\n"
+          append({ ...work[index], source: firstLine }, final)
+          const title = built[built.length - 1]
+          const begin = built.length
+          append(separateTitle ? work[++index] : { source: explanation, before: gap, text: "" }, detail)
+          if (!e.isolated) title.usage = { keys: built.slice(begin).map(revision), text: explanation }
+        } else append(work[index], final)
       }
       if (index < work.length - 1) {
         // 切往下一次查询时，未完成的任务也能从上一个完整段落继续。
         e.units = [...built, ...work.slice(index + 1)]
-        onProgress(built.map(u => u.before + u.text).join(""), "checked")
+        if (index >= through) onProgress(built.map(u => u.before + u.text).join(""), "checked")
       }
     }
   } catch (error) {
     if (signal.aborted) return
     e.error = describeFailure(error, say)
-    if (error instanceof IncompleteTranslationError && !protectedBody) e.fragment = error.partialText
+    if (error instanceof IncompleteTranslationError && !protectedBody && index > through) e.fragment = error.partialText
   }
   e.units = [...built, ...work.slice(index)]
+  if (e.error && waitingOnQualifier(e.units)) e.error = say("限制条件未译完，先别操作。", "Wait for the remaining conditions. ") + e.error
   if (!sourceOf(e).trim()) e.error = say("没有可译文字", "No text")
 }

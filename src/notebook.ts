@@ -3,19 +3,31 @@ import type { Context, PublicAPI } from "@wox-launcher/wox-plugin"
 import { isIndexProvider, type LanguageCode } from "./translate"
 import type { TranslationSource, Settings } from "./catalog"
 
+export interface ReadingLine {
+  id: string
+  text: string
+  removed?: boolean
+}
 export interface Term {
+  lane?: string
   source: string
   target: string
   note?: string
   book: string
 }
 export interface Unit {
+  rev?: string
+  slots?: string[]
+  parents?: string[]
+  continues?: boolean
+  noContext?: boolean
+  usage?: { keys: string[]; text?: string }
   before: string
   source: string
   text: string
   fixed?: boolean
   pending?: boolean
-  scope?: Pick<Edition, "owner" | "providerName" | "origin" | "from" | "to" | "references" | "terms" | "task" | "tone">
+  scope?: Pick<Edition, "owner" | "providerName" | "origin" | "from" | "to" | "references" | "terms" | "task" | "tone" | "link" | "missingBasis" | "contextKind">
 }
 export interface Edition {
   owner: string
@@ -25,6 +37,9 @@ export interface Edition {
   to: LanguageCode
   units: Unit[]
   references: string[]
+  link?: { session: string; lines: ReadingLine[] }
+  missingBasis?: boolean
+  isolated?: boolean
   terms: Term[]
   task: "translate" | "write"
   tone?: string
@@ -32,6 +47,7 @@ export interface Edition {
   error?: string
   fragment?: string
   range?: number
+  appliedSection?: number
   paused?: boolean
   continuous?: boolean
   contextKind?: "reading" | "context"
@@ -51,6 +67,7 @@ export interface Entry {
   prior: number[]
 }
 export interface Reading {
+  session: string
   limit: number
   owner: string
   origin: string
@@ -59,7 +76,7 @@ export interface Reading {
   at: number
   from: LanguageCode
   to: LanguageCode
-  lines: Array<{ id: string; text: string }>
+  lines: ReadingLine[]
   terms: Term[]
 }
 export function uid() {
@@ -70,7 +87,9 @@ export const targetOf = (e: Edition) => e.units.map(u => u.before + u.text).join
 export const complete = (e: Edition) => !e.error && !e.units.some(u => u.pending)
 export function scopeOf(e: Edition, i?: number): Edition {
   const scope = i === undefined ? undefined : e.units[i]?.scope
-  return scope ? { ...e, ...scope } : e
+  if (scope) return { ...e, ...scope }
+  if (i !== undefined && e.units[i]?.noContext) return { ...e, references: [], link: undefined, contextKind: undefined }
+  return e
 }
 export function selected(e: Edition, i?: number) {
   return i === undefined ? { source: sourceOf(e), text: targetOf(e) } : e.units[i]
@@ -171,10 +190,22 @@ export class Notebook {
   terms(includeReading: boolean) {
     const local = includeReading ? this.reading?.terms ?? [] : []
     const saved = this.book ? this.books.filter(t => t.book === this.book) : []
-    return [...local, ...saved.filter(t => !local.some(x => x.source === t.source))]
+    return [...local.map(t => ({ ...t, lane: this.reading?.session })), ...saved.filter(t => !local.some(x => x.source === t.source))]
   }
   start(entry: Entry, e: Edition, pid: number) {
-    this.reading = { limit: 2, owner: e.owner, origin: e.origin, label: e.providerName, pid, from: e.from, to: e.to, at: Date.now(), lines: [{ id: entry.id, text: sourceOf(e) }], terms: [] }
+    this.reading = {
+      session: uid(),
+      limit: 2,
+      owner: e.owner,
+      origin: e.origin,
+      label: e.providerName,
+      pid,
+      from: e.from,
+      to: e.to,
+      at: Date.now(),
+      lines: [{ id: entry.id, text: sourceOf(e) }],
+      terms: []
+    }
   }
   // 按输入时刻记原文；先到的慢响应既不能追加前文，也不能篡改最近一次。
   append(d: Entry, e: Edition, pid: number) {
@@ -182,7 +213,9 @@ export class Notebook {
     else {
       this.reading.pid = pid || this.reading.pid
       this.reading.at = Date.now()
-      this.reading.lines = [...this.reading.lines.filter(l => l.id !== d.id), { id: d.id, text: sourceOf(e) }].slice(-this.reading.limit)
+      const line = this.reading.lines.find(l => l.id === d.id) ?? { id: d.id, text: "" }
+      line.text = sourceOf(e)
+      this.reading.lines = [...this.reading.lines.filter(l => l.id !== d.id), line].slice(-this.reading.limit)
     }
   }
   find(id: string) {
@@ -211,7 +244,20 @@ export class Notebook {
     d.active = index
     // 只修正还在当前会话内的那一条，不能重新添加已移除的前文，也不能重新排序。
     const line = this.reading?.lines.find(item => item.id === d.id)
-    if (line && from !== to) line.text = to
+    if (from === to || !this.reading) return
+    if (line) line.text = to
+    // 条数滚动淘汰与主动移除不同。还在查看的译本可能引用上一屏，但不能复活已移除的资料。
+    for (const item of new Set([this.current, ...this.recent, this.attachment?.entry])) {
+      for (const edition of item?.editions ?? []) {
+        const update = (link: Edition["link"]) => {
+          if (!link || link.session !== this.reading?.session) return
+          const prior = link.lines.find(l => !l.removed && l.id === d.id)
+          if (prior) prior.text = to
+        }
+        update(edition.link)
+        for (const u of edition.units) update(u.scope?.link)
+      }
+    }
   }
   async remember(c: Context, d: Entry, s: Settings) {
     const limit = Math.min(500, s.historyLimit)
@@ -226,14 +272,28 @@ export class Notebook {
         ...doc,
         editions: doc.editions.map(e => ({
           ...e,
+          missingBasis: !!(e.missingBasis || e.references.length || e.terms.length || e.tone),
+          link: undefined,
           references: [],
           terms: [],
+          tone: undefined,
           fragment: undefined,
           alternative: undefined,
           previousTarget: undefined,
           ambiguous: undefined,
           avoid: undefined,
-          units: e.units.map(u => (u.scope ? { ...u, scope: { ...u.scope, references: [], terms: [] } } : u))
+          units: e.units.map(u => ({
+            ...u,
+            usage: u.usage && { keys: u.usage.keys },
+            scope: u.scope && {
+              ...u.scope,
+              link: undefined,
+              references: [],
+              terms: [],
+              tone: undefined,
+              missingBasis: !!(u.scope.missingBasis || u.scope.references.length || u.scope.terms.length || u.scope.tone)
+            }
+          }))
         }))
       }
       const size = JSON.stringify(entry).length

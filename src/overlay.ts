@@ -5,6 +5,7 @@ import { Socket } from "node:net"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { selectOccurrence } from "./text"
+import type { Entry } from "./notebook"
 
 interface OverlayOptions {
   position: "cursor" | "top" | "bottom"
@@ -12,6 +13,7 @@ interface OverlayOptions {
   caption: string
   avoid?: { x: number; y: number; width: number; height: number }
   recall?: boolean
+  entry?: Entry
 }
 
 interface ReaderOptions {
@@ -23,7 +25,7 @@ interface ReaderOptions {
 type WindowKind = "strip" | "reader"
 type StripPhase = "progress" | "done" | "failed"
 type StripFrame = { phase: StripPhase; text: string; caption: string }
-type WindowSession = { child?: ChildProcess; cancel: () => void }
+type WindowSession = { child?: ChildProcess; cancel: () => void; entry?: Entry }
 type Group = { source: string; offset: number; line: string; fixed: boolean }
 
 const encode = (value: string) => Buffer.from(value).toString("base64")
@@ -141,8 +143,14 @@ export class TranslationOverlay {
     return header.join(" ")
   }
 
+  // 当前窗口拥有一次临时交付，不把全文复制到原生进程、最近列表或设置中。
+  get current() {
+    return this.strip?.entry
+  }
   show(text: string, options: OverlayOptions): Promise<boolean> {
-    return this.open("strip", [this.stripHeader(options), encode(options.caption), encode(text.slice(0, 2049))])
+    const opened = this.open("strip", [this.stripHeader(options), encode(options.caption), encode(text.slice(0, 2049))])
+    if (this.strip) this.strip.entry = options.entry
+    return opened
   }
 
   stream(options: OverlayOptions, onEvent: (event: StripPhase | "closed" | "error") => void) {
@@ -203,9 +211,10 @@ export class TranslationOverlay {
     }
 
     return {
-      update: (text: string, phase: StripPhase, caption = options.caption) => {
+      update: (text: string, phase: StripPhase, caption = options.caption, entry?: Entry) => {
         if (this.strip !== session || terminal) return
         terminal = phase !== "progress"
+        if (terminal) session.entry = entry
         pending = { phase, text: text.slice(0, 2049), caption }
         // Windows 冷启动 spawn 本身也有同步开销，先让翻译循环发出下一组。
         if (!inFlight && !scheduled) {
@@ -241,6 +250,7 @@ export class TranslationOverlay {
   private stop(kind: WindowKind): void {
     const session = this[kind]
     this[kind] = undefined
+    if (session) session.entry = undefined
     session?.cancel()
     session?.child?.stdin?.destroy()
     session?.child?.kill()

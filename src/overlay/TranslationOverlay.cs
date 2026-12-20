@@ -45,6 +45,76 @@ internal static class TranslationOverlay
         return Encoding.UTF8.GetString(Convert.FromBase64String(line)).Replace('\0', '\uFFFD');
     }
 
+    private static class ClipboardGuard
+    {
+        [DllImport("user32.dll")]
+        private static extern uint GetClipboardSequenceNumber();
+        [DllImport("user32.dll")]
+        private static extern bool OpenClipboard(IntPtr owner);
+        [DllImport("user32.dll")]
+        private static extern bool CloseClipboard();
+        [DllImport("user32.dll")]
+        private static extern bool EmptyClipboard();
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetClipboardData(uint format, IntPtr memory);
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GlobalLock(IntPtr memory);
+        [DllImport("kernel32.dll")]
+        private static extern bool GlobalUnlock(IntPtr memory);
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GlobalFree(IntPtr memory);
+
+        public static string Run(string[] header, StreamReader input, StreamWriter output)
+        {
+            if (header.Length == 1) return GetClipboardSequenceNumber().ToString();
+            uint expected;
+            long expires;
+            if (header.Length != 3 || !UInt32.TryParse(header[1], out expected) || expected == 0 ||
+                !Int64.TryParse(header[2], out expires)) return "unavailable";
+
+            DateTime deadline = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(expires);
+            byte[] data = Convert.FromBase64String(input.ReadLine());
+            if (data.Length == 0 || data.Length % 2 != 0) return "unavailable";
+            for (int i = 0; i < data.Length; i += 2)
+                if (data[i] == 0 && data[i + 1] == 0) return "unavailable";
+
+            // GMEM_MOVEABLE | GMEM_ZEROINIT，末尾多留一个 UTF-16 终止符。
+            IntPtr memory = GlobalAlloc(0x42, new UIntPtr((uint)data.Length + 2));
+            if (memory == IntPtr.Zero) return "unavailable";
+            try
+            {
+                IntPtr buffer = GlobalLock(memory);
+                if (buffer == IntPtr.Zero) return "unavailable";
+                try { Marshal.Copy(data, 0, buffer, data.Length); }
+                finally { GlobalUnlock(memory); }
+
+                // OpenClipboard(NULL) 后清空会丢失所有者，不能可靠地 SetClipboardData。
+                using (Control owner = new Control())
+                {
+                    IntPtr handle = owner.Handle;
+                    output.WriteLine("ready");
+                    if (input.ReadLine() != "commit" || !OpenClipboard(handle)) return "unavailable";
+                    try
+                    {
+                        // 先排他打开再取序号，不在持锁期间等待宿主，也不读取剪贴板内容。
+                        uint current = GetClipboardSequenceNumber();
+                        if (current == 0 || DateTime.UtcNow >= deadline) return "unavailable";
+                        if (current != expected) return "changed";
+                        const uint CF_UNICODETEXT = 13;
+                        if (!EmptyClipboard() || SetClipboardData(CF_UNICODETEXT, memory) == IntPtr.Zero)
+                            return "unavailable";
+                        memory = IntPtr.Zero; // 交由系统释放。
+                        return "copied";
+                    }
+                    finally { CloseClipboard(); }
+                }
+            }
+            finally { if (memory != IntPtr.Zero) GlobalFree(memory); }
+        }
+    }
+
     [STAThread]
     private static int Main()
     {
@@ -55,6 +125,11 @@ internal static class TranslationOverlay
             {
                 output.AutoFlush = true;
                 string[] header = input.ReadLine().Split(' ');
+                if (header[0] == "clipboard")
+                {
+                    output.WriteLine(ClipboardGuard.Run(header, input, output));
+                    return 0;
+                }
                 bool reading = header[0] == "reader";
                 int duration = int.Parse(header[1]);
                 chinese = header[2] == "zh";
@@ -223,7 +298,7 @@ internal static class TranslationOverlay
                 title = String.IsNullOrWhiteSpace(caption) ? "LuxTranslate" : caption;
                 if (duration == 0) title = Local("固定 · tr /hide 关闭", "Pinned · tr /hide to close") + "  ·  " + title;
                 if (translation.Length > 2048 || measured.Height > maxHeight)
-                    title = (recall ? Local("节选 · tr /last 回看", "Excerpt · tr /last to reopen") : Local("节选", "Excerpt")) + "  ·  " + title;
+                    title = (recall ? Local("节选 · tr /last 回看", "Excerpt · tr /last to reopen") : Local("节选 · tr /last 看全文", "Excerpt · tr /last for full text")) + "  ·  " + title;
                 if (phase == "progress") title = Local("翻译中", "Translating") + "  ·  " + title;
                 else if (phase == "failed") title = Local("翻译中断", "Interrupted") + "  ·  " + title;
                 else if (phase == "done") title = Local("已完成", "Complete") + "  ·  " + title;

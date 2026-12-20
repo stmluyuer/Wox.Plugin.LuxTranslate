@@ -12,6 +12,9 @@ import { isLanguageModelProvider } from "./translate"
 import { brief, choice, plain, row, UI, type Input, type Display } from "./ui"
 import { qualityNotes } from "./text"
 import { alternatives, identityNotice } from "./meaning"
+import { beginCopy } from "./clipboard"
+import { qualifierEnd } from "./qualifiers"
+import { readingView } from "./continuity"
 
 interface Reply {
   Results: Result[]
@@ -59,7 +62,7 @@ class LuxTranslate {
     this.overlay = new TranslationOverlay(this.params.PluginDirectory, this.ui.zh)
     await api.OnUnload(c, async () => this.dispose())
     await api.OnLeavePluginQuery(c, () => this.leave?.())
-    await api.Log(c, "Info", "LuxTranslate 1.0.1 ready · Index 9B / 35B · " + (this.ui.zh ? "zh" : "en")).catch(() => undefined)
+    await api.Log(c, "Info", "LuxTranslate 1.0.2 ready · Index 9B / 35B · " + (this.ui.zh ? "zh" : "en")).catch(() => undefined)
   }
   dispose() {
     this.dead = true
@@ -80,6 +83,8 @@ class LuxTranslate {
     const { say: t } = ui
     const { query, input, sources, drafts, signal: view, desk, display, settings: s, refinements } = job
     if (view.aborted || !sources.every(p => book.ok(p))) return reply()
+    // 在发请求前记录剪贴板序号。只为自动复制付出这次开销，手动复制仍直接交给 Wox。
+    const copyMark = display === "copy" ? beginCopy(this.params.PluginDirectory) : undefined
     const busy = t("正在翻译…", "Translating…")
     const placeholders = drafts.map((e, i) => ({
       ...row(busy, info(e), input.text, [], 1000 - i),
@@ -106,7 +111,7 @@ class LuxTranslate {
     const detached = job.detached
     const d = book.draft(drafts)
     const remember = () => {
-      book.publish(d, s.rememberRecent, detached)
+      book.publish(d, s.rememberRecent, detached || display !== "panel")
       if (job.start) book.start(d, first, job.pid)
       else if (job.lane && book.reading === job.lane) book.append(d, first, job.pid)
     }
@@ -114,6 +119,7 @@ class LuxTranslate {
     const previous = prior ? book.find(prior.id) : undefined
     try {
       if (hideForCapture) await ui.api.HideApp(c)
+      const copy = await copyMark
       if (signal.aborted) return reply()
       if (!shot) remember()
       let visible = true
@@ -156,12 +162,15 @@ class LuxTranslate {
         })
       )
       if (signal.aborted) return reply()
+      let copied: "copied" | "changed" | "unavailable" | undefined
       if (shot) {
         // 截图预读只在任务内可见，不为未完成或已取消的译文确认前文。
         const latest = await this.catalog.load(c)
         if (signal.aborted) return reply()
         s.rememberRecent &&= latest.rememberRecent
         s.historyLimit = Math.min(s.historyLimit, latest.historyLimit)
+        if (copy && complete(first)) copied = await copy(targetOf(first), signal)
+        if (signal.aborted) return reply()
         if (complete(first)) remember()
         else book.publish(d, s.rememberRecent, detached)
         shot.finish(d)
@@ -178,25 +187,32 @@ class LuxTranslate {
       if (detached || (display !== "panel" && visible)) {
         if (!complete(first)) {
           const error = (first.error || t("未完成", "Incomplete")) + (s.rememberRecent ? " · tr /last" : "")
-          if (shot) shot.deliver("", error, error)
+          if (shot) shot.deliver(d, "", error, error)
           else await ui.notice(c, error)
         } else {
           const translation = targetOf(first)
           const notes = qualityNotes(sourceOf(first), translation, ui.zh)
           const identity = identityNotice(sourceOf(first), translation, first.from, first.to, t)
           if (identity) notes.push(identity)
-          const displayText = alternatives(first, translation, t) || translation
+          const reading = readingView(first.units, t)
+          const displayText = alternatives(first, translation, t) || reading?.fresh || translation
           if (!detached) {
             if (!(await ui.api.IsVisible(c)) || !(await ui.update(c, placeholders[0].Id, {})) || signal.aborted) return reply()
             job.detached = true
             await ui.api.HideApp(c)
           }
           if (signal.aborted) return reply()
-          if (display === "copy") {
-            await ui.api.Copy(c, { type: "text", text: translation })
-            if (!signal.aborted && !view.aborted) await ui.notice(c, notes[0] || t("已复制译文", "Translation copied"))
+          if (copy && !copied) copied = await copy(translation, signal)
+          if (signal.aborted) return reply()
+          if (copied === "copied") {
+            if (!view.aborted) await ui.notice(c, notes[0] || t("已复制译文", "Translation copied"))
           } else {
+            const skipped =
+              copied === "changed" ? t("剪贴板有新内容，未覆盖", "Clipboard changed · Not overwritten") : copied === "unavailable" ? t("无法安全复制，未自动写入", "Automatic copy unavailable") : ""
             const caption = [
+              skipped ? skipped + " · tr /last" : "",
+              qualifierEnd(first.units) >= 0 ? t("含限制条件，请读完整", "Conditions apply · read in full") : "",
+              reading?.stripLabel,
               info(first),
               first.paused ? t("连读暂停", "Reading paused") : first.continuous ? t("连读", "Reading") : "",
               first.references.length ? t("参考 ", "Context ") + first.references.length : "",
@@ -204,10 +220,10 @@ class LuxTranslate {
             ]
               .filter(Boolean)
               .join(" · ")
-            if (shot) shot.deliver(displayText, caption)
-            else {
-              const shown = await this.overlay.show(displayText, { caption, position: s.position, durationMs: s.durationMs, avoid: input.avoid, recall: s.rememberRecent })
-              if (!shown && !signal.aborted) await ui.notice(c, brief(displayText, 230))
+            if (shot && !skipped) shot.deliver(d, displayText, caption)
+            else if (!shot?.suppressed) {
+              const shown = await this.overlay.show(displayText, { caption, position: s.position, durationMs: s.durationMs, avoid: input.avoid, recall: s.rememberRecent, entry: d })
+              if (!shown && !signal.aborted) await ui.notice(c, brief([skipped, displayText].filter(Boolean).join(" · "), 230))
             }
           }
         }
@@ -239,7 +255,7 @@ class LuxTranslate {
         ? t("已选 " + sources.length + " 个在线来源 · 确认发送范围", "Confirm " + sources.length + " selected providers")
         : t("是否将本次文字交给在线翻译？", "Translate this text online?")
       : needsReading
-        ? t("开始连读 · 后续附带最近两条原文", "Start reading · Include two previous texts")
+        ? t("开始连读 · 最多引用最近两条的末尾", "Start reading · Use up to two preceding excerpts")
         : job.display === "bar"
           ? t("显示轻译条", "Show translation strip")
           : job.display === "copy"
@@ -249,7 +265,12 @@ class LuxTranslate {
       multi ? sources.map((src, i) => i + 1 + ". " + site(src)).join("\n") : targets,
       t("发送文字，不发送截图。", "Text only. No screenshot.") + (needsGrant ? t("同一服务后续文字请求不再询问。", " Future text requests to this service won't ask again.") : ""),
       ...(needsReading
-        ? [t("将开始连读，后续向同一来源附带最近两条原文。tr /once 单次翻译，tr /read 管理或结束。", "Starts reading with two previous sources. /once to bypass; /read to manage.")]
+        ? [
+            t(
+              "将开始连读，后续只向同一来源的首组附上最近两条末尾的完整句，共至多 360 字符。tr /once 只翻正文，tr /read 管理或结束。",
+              "Include up to 360 characters from the last two sources in the first group only. /once sends just the text; /read to manage."
+            )
+          ]
         : []),
       drafts[0].references.length ? t("另附前文：", "References: ") + drafts[0].references.join("\n") : "",
       drafts[0].terms.length ? drafts[0].terms.map(x => x.source + " → " + x.target + " " + (x.note || "")).join("\n") : "",
@@ -332,6 +353,10 @@ class LuxTranslate {
     if (!s.rememberRecent) {
       book.recent = []
       if (input.page !== "entry" && input.page !== "sections" && !book.attachment) book.current = undefined
+      this.leave = () => {
+        control.abort()
+        if (!book.attachment && this.active === control) book.current = undefined
+      }
     }
     if (q.TriggerKeyword && q.TriggerKeyword !== "*") ui.trigger = q.TriggerKeyword
     if (q.Type === "selection" && q.Selection.Type === "file") {
@@ -351,24 +376,47 @@ class LuxTranslate {
     if (input.page) {
       const shot = this.shot
       if (input.page === "last") {
-        if (shot && (!s.rememberRecent || !shot.remember)) {
-          return reply([row(t("本次未开启最近结果", "Recent results disabled"), t("不保留预读内容 · tr /cancel 可取消翻译", "No preview retained · tr /cancel to cancel"))])
-        }
+        const visible = this.overlay.current
         shot?.hide()
         this.overlay.hide()
         if (shot) {
-          this.leave = () => control.abort()
-          return reply([shot.watch(c, desk, signal)])
+          this.leave = () => {
+            control.abort()
+            if (!s.rememberRecent && !book.attachment && this.active === control) book.current = undefined
+          }
+          return reply([
+            shot.watch(c, desk, signal, entry => {
+              book.current = entry
+            })
+          ])
+        }
+        if (visible) {
+          book.current = visible
+          return reply(await pages(c, ui, catalog, book, s, desk, { ...input, page: "entry", text: visible.id }))
         }
       }
-      return reply(await pages(c, ui, catalog, book, s, desk, input, shot ? () => this.cancelShot(shot) : undefined), filters)
+      const results = await pages(c, ui, catalog, book, s, desk, input, shot ? () => this.cancelShot(shot) : undefined)
+      if (input.page === "home" && !shot && this.overlay.current && !s.rememberRecent) {
+        const current = t("打开轻译条全文", "Open the full strip result")
+        results.unshift(row(current, "tr /last", "", [ui.link(current, "/last", true)], 1100))
+      }
+      return reply(results, filters)
     }
     if (!input.text.trim() || /\{wox:(?:selected_text|clipboard_text)\}/i.test(input.text)) return reply()
     const available = translationSources(s)
     const lane = book.reading
     const wantsReading = input.mode === "read"
     const filterChanged = originalFilter !== s.visibleProviders.join(",")
-    const follow = !!lane && !filterChanged && input.mode !== "single" && input.mode !== "write" && input.origin !== "selection" && (!input.provider || wantsReading) && !input.source && !input.target
+    const follow =
+      !!lane &&
+      !filterChanged &&
+      input.mode !== "single" &&
+      input.mode !== "book" &&
+      input.mode !== "write" &&
+      input.origin !== "selection" &&
+      (!input.provider || wantsReading) &&
+      !input.source &&
+      !input.target
     const ids = input.provider ? [input.provider] : follow && lane ? [lane.owner] : s.visibleProviders.length ? s.visibleProviders : [s.defaultSourceId]
     const sources = ids.map(id => available.find(p => p.id === id)).filter((p): p is TranslationSource => !!p)
     if (sources.length !== ids.length) {
@@ -397,7 +445,7 @@ class LuxTranslate {
     const paused = !!(follow && lane && (Date.now() - lane.at > 5 * 60 * 1000 || !!(pid && lane.pid && lane.pid !== pid) || lane.origin !== originFor(sources[0])))
     const reading = follow && !paused ? lane : undefined
     const start = wantsReading && !reading && !paused
-    const drafts = sources.map(p => plan(input, s, p, book.terms(!!reading), reading))
+    const drafts = sources.map(p => plan(input, s, p, input.mode === "single" ? [] : book.terms(!!reading), reading))
     if (paused)
       for (const e of drafts) {
         e.paused = true

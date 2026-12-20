@@ -9,7 +9,7 @@ export interface RequestInput {
   provider?: string
   source?: LanguageCode
   target?: LanguageCode
-  mode?: "read" | "single" | "write"
+  mode?: "read" | "single" | "book" | "write"
   display?: Display
   origin: "input" | "selection" | "ocr"
   explicit: boolean
@@ -79,8 +79,9 @@ export function inputOf(q: Input): RequestInput {
     else if (spec?.targetLanguage && spec.targetLanguage !== "auto") {
       input.source = spec.sourceLanguage
       input.target = spec.targetLanguage
-    } else if (command === "read" || command === "write") input.mode = command
-    else if (command === "once") input.mode = "single"
+    } else if (command === "read" || command === "write" || command === "book") {
+      if (input.mode !== "single") input.mode = command
+    } else if (command === "once") input.mode = "single"
     else if (command === "bar" || command === "panel" || command === "copy") input.display = command
     else if (command.startsWith("via:") && command.length > 4) input.provider = match[1].slice(4)
     else return { ...input, page: "literal", text: src }

@@ -4,6 +4,8 @@ import { info, type Desk } from "./desk"
 import { type Entry, type Edition, type Unit, uid } from "./notebook"
 import type { TranslationOverlay } from "./overlay"
 import { brief, row, UI } from "./ui"
+import { readingView } from "./continuity"
+import { qualifierEnd } from "./qualifiers"
 
 // 只筛选提前显示的前缀，不删标题，不改变请求，也不拦截单词查询的最终结果。
 function hasBody(units: Unit[]) {
@@ -51,7 +53,7 @@ export class DeliveryTrace {
   }
 }
 
-// 只有窗口持有此对象。显示终止后不保留原文、整份译文或查询的操作闭包。
+// 条幅的全文归窗口所有。主动关闭或过期时释放，不依赖最近记录。
 class Strip {
   private window: ReturnType<TranslationOverlay["stream"]>
   private failed = false
@@ -71,12 +73,12 @@ class Strip {
       }
     })
   }
-  update(text: string, state: "progress" | "done" | "failed", caption?: string, fallback = "") {
+  update(text: string, state: "progress" | "done" | "failed", caption?: string, fallback = "", entry?: Entry) {
     // 主动关闭表示不再提示，不应触发“窗口失败”的通知兜底。
     if (this.hidden) return true
     if (this.failed) return false
     this.fallback = fallback
-    this.window.update(text, state, caption)
+    this.window.update(text, state, caption, entry)
     return true
   }
   hide() {
@@ -112,6 +114,9 @@ export class Capture {
       })
     }
   }
+  get suppressed() {
+    return this.hidden
+  }
   hide() {
     this.hidden = true
     this.strip?.hide()
@@ -123,17 +128,23 @@ export class Capture {
     this.trace.report("cancelled")
   }
   checked(text: string) {
-    if (!this.preview && !hasBody(this.edition.units)) return
-    this.preview = text
-    this.view?.progress(text)
+    const next = this.edition.units.findIndex(u => u.pending)
+    const ready = this.edition.units.slice(0, next < 0 ? undefined : next)
+    const t = this.ui.say
+    const reading = readingView(ready, t)
+    if (this.edition.units.some(u => u.continues) && !reading) return
+    if (!this.preview && !hasBody(reading ? ready.slice(reading.start) : this.edition.units)) return
+    this.preview = reading?.preview ?? text
+    this.view?.progress(this.preview)
     this.trace.mark("readable")
     if (!this.strip || this.hidden) return
     this.sentPreview = true
     this.trace.mark("display")
-    this.strip.update(text, "progress")
+    const caption = [qualifierEnd(ready) >= 0 ? t("含限制条件，请读完整", "Conditions apply · read in full") : "", reading?.stripLabel, info(this.edition)].filter(Boolean).join(" · ")
+    this.strip.update(reading?.fresh ?? text, "progress", caption)
   }
   // 回看页有自己的结果 ID 和查询寿命。重输 /last 只换订阅者，不重跑网络。
-  watch(c: Context, desk: Desk, signal: AbortSignal) {
+  watch(c: Context, desk: Desk, signal: AbortSignal, take: (d: Entry) => void) {
     const { ui, edition } = this
     const t = ui.say
     const id = "lux-watch-" + uid()
@@ -149,6 +160,7 @@ export class Capture {
     this.view = {
       progress: text => updates.publish(partial(text)),
       finish: async entry => {
+        if (current()) take(entry)
         await updates.flush()
         if (!current()) return
         const result = desk.result(entry, entry.editions[entry.active], undefined, 1000)
@@ -164,12 +176,12 @@ export class Capture {
     if (this.view) void this.view.finish(entry).catch(() => undefined)
     this.view = undefined
   }
-  deliver(text: string, caption: string, error?: string) {
+  deliver(entry: Entry, text: string, caption: string, error?: string) {
     if (this.hidden || this.control.signal.aborted) return
     const fallback = error || brief(text, 230)
-    if (this.strip && (!error || this.sentPreview)) {
+    if (this.strip && (!error || this.sentPreview || !this.remember)) {
       this.trace.mark("display")
-      if (this.strip.update(error ? this.preview : text, error ? "failed" : "done", caption, fallback)) return
+      if (this.strip.update(error ? this.preview || error : text, error ? "failed" : "done", caption, fallback, entry)) return
     } else this.strip?.hide()
     void this.ui.notice(this.ctx, fallback)
   }

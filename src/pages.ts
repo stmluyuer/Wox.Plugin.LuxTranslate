@@ -3,7 +3,7 @@ import type { Settings, Catalog } from "./catalog"
 import { translationSources } from "./catalog"
 import { UI, brief, row, textField } from "./ui"
 import { type RequestInput } from "./commands"
-import { Notebook, sourceOf, targetOf, site, complete } from "./notebook"
+import { Notebook, sourceOf, targetOf, site, complete, uid } from "./notebook"
 import { Desk } from "./desk"
 import { glossaryPage } from "./glossary"
 
@@ -174,6 +174,8 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
       true
     )
     const reset = ui.action(t("另起一段 · 保留本段词条", "New passage · keep temporary terms"), async ctx => {
+      for (const line of lane.lines) line.removed = true
+      lane.session = uid()
       lane.lines = []
       lane.at = Date.now()
       lane.pid = 0
@@ -183,7 +185,7 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
       row(
         t("结束连读", "End reading"),
         lane.label + " · " + lane.from + " → " + lane.to,
-        t("最多附带原文条数：", "Source texts included: ") + lane.limit + "\n\n" + lane.lines.map(l => l.text).join("\n\n"),
+        t("只附开头一组 · 最多 360 字符，原文条数上限：", "First group only · up to 360 characters from this many sources: ") + lane.limit + "\n\n" + lane.lines.map(l => l.text).join("\n\n"),
         [end, reset],
         300
       ),
@@ -196,6 +198,7 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
             ui.action(
               t("移除这条", "Remove this"),
               async ctx => {
+                line.removed = true
                 lane.lines = lane.lines.filter(l => l.id !== line.id)
                 await fresh(ctx)
               },
@@ -205,7 +208,8 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
           200 + i
         )
       ),
-      go(t("本次单独翻译", "Translate just once"), "/once "),
+      go(t("仅翻正文 · 不用词表或前文", "Just this text · No glossary or context"), "/once "),
+      go(t("仅沿用作品词表 · 不带前文", "Work glossary only · No reading context"), "/book "),
       go(t("管理词表", "Glossary"), "/terms")
     ]
   }
@@ -213,7 +217,7 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
   const help = t("回车复制 · Ctrl+G 补说明 · Ctrl+J 精译 · Ctrl+Shift+G 带说明精译 · Alt+J 更多", "Enter to copy · Ctrl+G context · Ctrl+J refine · Ctrl+Shift+G refine with context · Alt+J more")
   const guide =
     t("读外语", "Read") +
-    "    /read · /once · /bar · /hide · /cancel · /ocr\n" +
+    "    /read · /once · /book · /bar · /hide · /cancel · /ocr\n" +
     t("精译", "Refine") +
     "    /pro · /9 · /ja:zh\n" +
     t("表达", "Write") +
@@ -221,10 +225,15 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
     t("保留字面内容", "Literal input") +
     "    /text\n\n" +
     t(
-      "例如：tr /pro /ja:zh 手紙\n常用快捷查询：tr /bar {wox:selected_text}\nOCR 交接前缀：tr /bar /ocr\n输入 /read 管理前文，/once 独立翻译。\n截图翻译中：/last 回看（需保留最近结果），/hide 收起，/cancel 回车取消。",
-      "Try tr /pro /ja:zh 手紙\nQuick query: tr /bar {wox:selected_text}\nOCR prefix: tr /bar /ocr\n/read controls context; /once translates independently.\nCapture: /last follows progress with recent results on; /hide hides the strip; /cancel + Enter stops translation."
+      "例如：tr /pro /ja:zh 手紙\n常用快捷查询：tr /bar {wox:selected_text}\nOCR 交接前缀：tr /bar /ocr\n/read 管理前文，/once 只发正文，/book 只沿用作品词表。\n截图翻译中或轻译条显示时：/last 看全文，/hide 收起，/cancel 回车取消。",
+      "Try tr /pro /ja:zh 手紙\nQuick query: tr /bar {wox:selected_text}\nOCR prefix: tr /bar /ocr\n/read manages reading; /once sends text only; /book includes only matching glossary terms.\nDuring translation or while the strip is visible: /last opens the full result; /hide hides the strip; /cancel + Enter stops translation."
     )
-  rows.push(row(t("输入文字，立即翻译", "Type to translate"), help, guide, [ui.link(t("单次翻译", "Translate once"), "/once ", true), ui.link(t("管理发送范围", "Manage sharing"), "/access")]))
+  rows.push(
+    row(t("输入文字，立即翻译", "Type to translate"), help, guide, [
+      ui.link(t("只翻正文 · 不用词表或前文", "Text only · No glossary or context"), "/once ", true),
+      ui.link(t("管理发送范围", "Manage sharing"), "/access")
+    ])
+  )
   if (s.visibleProviders.length > 1)
     rows.unshift(
       row(
@@ -239,7 +248,7 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
     )
   if (b.attachment) rows.push(go(t("待补上下文 · 查看或取消", "Pending reference · Review or cancel"), "/attach"))
   if (b.reading) rows.push(go(t("连读中 · 管理前文与结束", "Reading · Context & stop"), "/read", b.reading.label))
-  if (cancel && s.rememberRecent) rows.unshift(go(t("查看正在翻译的截图", "View ongoing translation"), "/last"))
+  if (cancel) rows.unshift(go(t("查看正在翻译的截图", "View ongoing translation"), "/last"))
   if (cancel) rows.push(go(t("取消本次截图翻译", "Cancel screenshot translation"), "/cancel"))
   if (!cancel && (entries.length || b.archive.length))
     rows.push(go(t("上一次翻译", "Last translation"), "/last", brief(sourceOf((entries[0] || b.archive[0]).editions[(entries[0] || b.archive[0]).active]))))
