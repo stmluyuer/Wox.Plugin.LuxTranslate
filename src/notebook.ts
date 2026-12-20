@@ -188,11 +188,12 @@ export class Notebook {
   find(id: string) {
     return this.current?.id === id ? this.current : this.recent.find(x => x.id === id) || this.archive.find(x => x.id === id)
   }
-  open(remember: boolean): Entry {
-    const d: Entry = { id: uid(), time: Date.now(), order: ++this.serial, active: 0, editions: [], prior: [] }
-    this.current = d
+  draft(editions: Edition[]): Entry {
+    return { id: uid(), time: Date.now(), order: ++this.serial, active: 0, editions, prior: [] }
+  }
+  publish(d: Entry, remember: boolean, detached: boolean) {
+    this.current = !remember && detached ? undefined : d
     this.recent = remember ? [d, ...this.recent].slice(0, 2) : []
-    return d
   }
   choose(d: Entry, index: number) {
     if (index >= 0 && index < d.editions.length && index !== d.active) {

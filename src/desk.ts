@@ -130,16 +130,9 @@ export class Desk {
     const current = this.revision(id)
     const status = say("正在重译 · 保留原版本", "Revising · Original kept")
     if (!(await ui.update(c, id, this.pending(status, raw, name))) || !current()) return
-    await execute(
-      proposal,
-      this.settings,
-      provider,
-      this.signal,
-      async partial => {
-        if (current()) await ui.update(c, id, { Title: brief(partial), Preview: plain(partial), SubTitle: status })
-      },
-      say
-    )
+    const preview = ui.progress(c, id, current)
+    await execute(proposal, this.settings, provider, this.signal, partial => preview.publish({ Title: brief(partial), Preview: plain(partial), SubTitle: status }), say)
+    await preview.flush()
     if (!current()) return
     if (!complete(proposal)) {
       if (edit.retry) {

@@ -4,7 +4,7 @@
   "Name": "i18n:plugin_name",
   "Description": "i18n:plugin_description",
   "Author": "stmluyuer",
-  "Version": "1.0.0",
+  "Version": "1.0.1",
   "MinWoxVersion": "2.5.2",
   "Runtime": "nodejs",
   "Website": "https://github.com/stmluyuer/Wox.Plugin.LuxTranslate",

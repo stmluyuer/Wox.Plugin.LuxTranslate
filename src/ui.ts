@@ -66,6 +66,32 @@ export class UI {
       return false
     }
   }
+  // 同一行只保留在途帧和最新帧。终稿写在在途帧之后，避免慢回执把旧预览盖回去。
+  progress(c: Context, id: string, current: () => boolean) {
+    let pending: Partial<Result> | undefined
+    let writing: Promise<void> | undefined
+    let stopped = false
+    const drain = async () => {
+      while (pending && !stopped && current()) {
+        const patch = pending
+        pending = undefined
+        if (!(await this.update(c, id, patch))) stopped = true
+      }
+      writing = undefined
+    }
+    return {
+      publish(patch: Partial<Result>) {
+        if (stopped || !current()) return
+        pending = patch
+        writing ??= drain()
+      },
+      async flush() {
+        stopped = true
+        pending = undefined
+        await writing
+      }
+    }
+  }
   async guard(c: Context, run: () => Promise<unknown>) {
     try {
       await run()

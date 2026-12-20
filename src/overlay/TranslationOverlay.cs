@@ -58,8 +58,10 @@ internal static class TranslationOverlay
                 bool reading = header[0] == "reader";
                 int duration = int.Parse(header[1]);
                 chinese = header[2] == "zh";
-                string caption = Decode(input.ReadLine()).Replace('\r', ' ').Replace('\n', ' ');
-                string translation = Decode(input.ReadLine());
+                bool streaming = !reading && header.Length > 8 && header[8] == "stream";
+                string[] first = streaming ? input.ReadLine().Split(' ') : null;
+                string caption = Decode(streaming ? first[2] : input.ReadLine()).Replace('\r', ' ').Replace('\n', ' ');
+                string translation = Decode(streaming ? first[3] : input.ReadLine());
                 Rectangle avoid = reading ? Rectangle.Empty :
                     new Rectangle(int.Parse(header[3]), int.Parse(header[4]), int.Parse(header[5]), int.Parse(header[6]));
 
@@ -74,20 +76,27 @@ internal static class TranslationOverlay
                 scale = MonitorScale(new Point(work.Left + work.Width / 2, work.Top + work.Height / 2));
                 using (Form window = reading
                     ? (Form)new Reader(work, caption, translation, input, output, int.Parse(header[3]))
-                    : new Strip(work, cursor, header[0], duration, caption, translation, Rectangle.Intersect(avoid, work), header[7] == "1"))
+                    : new Strip(work, cursor, header[0], duration, caption, translation, Rectangle.Intersect(avoid, work), header[7] == "1", first, output))
                 {
+                    if (streaming) window.FormClosed += delegate { output.WriteLine("closed"); };
                     window.Shown += delegate
                     {
-                        window.Refresh();
-                        output.WriteLine((char)1);
+                        if (reading)
+                        {
+                            window.Refresh();
+                            output.WriteLine((char)1);
+                        }
                         // 仅管道线程阻塞读取，窗口保持响应；父进程异常退出也能回收固定窗。
                         System.Threading.Thread watcher = new System.Threading.Thread(delegate()
                         {
                             try
                             {
                                 string line;
-                                while ((line = input.ReadLine()) != null && reading)
-                                    window.BeginInvoke(new Action<string>(((Reader)window).Receive), line);
+                                while ((line = input.ReadLine()) != null)
+                                {
+                                    if (reading) window.BeginInvoke(new Action<string>(((Reader)window).Receive), line);
+                                    else if (streaming) window.BeginInvoke(new Action<string>(((Strip)window).Receive), line);
+                                }
                             }
                             catch (IOException) {}
                             catch (InvalidOperationException) {}
@@ -138,11 +147,15 @@ internal static class TranslationOverlay
         private readonly Font titleFace = Face(13);
         private readonly Font bodyFace = Face(19);
         private readonly Timer timer = new Timer();
-        private readonly string title;
-        private readonly string text;
-        private readonly Rectangle body;
+        private readonly StreamWriter output;
+        private readonly int duration, maxWidth, maxHeight, gap;
+        private readonly bool recall, growing;
+        private string title, text;
+        private Rectangle body;
+        private int shapeHeight;
 
-        public Strip(Rectangle work, Point cursor, string position, int duration, string caption, string translation, Rectangle avoid, bool recall)
+        public Strip(Rectangle work, Point cursor, string position, int duration, string caption, string translation,
+            Rectangle avoid, bool recall, string[] first, StreamWriter output)
         {
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -150,26 +163,18 @@ internal static class TranslationOverlay
             TopMost = true;
             DoubleBuffered = true;
             BackColor = Background;
+            this.output = output;
+            this.duration = duration;
+            this.recall = recall;
+            growing = first != null && first[1] == "progress";
+            gap = Px(16);
+            maxWidth = Math.Min(Px(640), work.Width - 4 * gap);
+            maxHeight = Math.Min(Px(185), work.Height / 3);
+            LayoutText(caption, translation, first == null ? "" : first[1]);
 
-            int gap = Px(16);
-            int maxWidth = Math.Min(Px(640), work.Width - 4 * gap);
-            int maxHeight = Math.Min(Px(185), work.Height / 3);
-            text = translation.Length > 2048 ? translation.Substring(0, 2048) + "…" : translation;
-            using (Graphics graphics = Graphics.FromHwnd(IntPtr.Zero))
-            {
-                SizeF measured = graphics.MeasureString(text, bodyFace, maxWidth);
-                title = String.IsNullOrWhiteSpace(caption) ? "LuxTranslate" : caption;
-                if (duration == 0) title = Local("固定 · tr /hide 关闭", "Pinned · tr /hide to close") + "  ·  " + title;
-                if (translation.Length > 2048 || measured.Height > maxHeight)
-                    title = (recall ? Local("节选 · tr /last 回看", "Excerpt · tr /last to reopen") : Local("节选", "Excerpt")) + "  ·  " + title;
-                int titleWidth = (int)Math.Ceiling(graphics.MeasureString(title, titleFace).Width) + Px(16);
-                int width = measured.Height > Px(34) ? maxWidth : (int)Math.Ceiling(measured.Width) + Px(3);
-                width = Math.Min(maxWidth, Math.Max(Math.Max(width, titleWidth), Px(142)));
-                body = new Rectangle(gap, Px(37), width, Math.Min(maxHeight, (int)Math.Ceiling(measured.Height) + Px(2)));
-            }
-
+            // 预读时按最大正文预留避让位置，只绘制当前内容。后文向下长，首句不跟着移动或重新换行。
             int w = body.Width + 2 * gap;
-            int h = body.Bottom + Px(14);
+            int h = body.Top + (growing ? maxHeight : body.Height) + Px(14);
             int x = work.Left + (work.Width - w) / 2;
             int y = position == "top" ? work.Top + Px(28) : work.Bottom - h - Px(36);
             if (position == "cursor")
@@ -180,6 +185,60 @@ internal static class TranslationOverlay
             }
             Rectangle preferred = new Rectangle(x, y, w, h);
             Bounds = avoid.IsEmpty ? preferred : Place(work, avoid, preferred, position == "cursor", gap);
+            UpdateShape();
+            if (duration > 0)
+            {
+                timer.Interval = duration;
+                timer.Tick += delegate { Close(); };
+            }
+            Shown += delegate { Render(first); };
+        }
+
+        public void Receive(string line)
+        {
+            if (IsDisposed || Disposing) return;
+            string[] frame = line.Split(' ');
+            LayoutText(Decode(frame[2]).Replace('\r', ' ').Replace('\n', ' '), Decode(frame[3]), frame[1]);
+            UpdateShape();
+            Render(frame);
+        }
+
+        private void Render(string[] frame)
+        {
+            // 回执只代表窗体已重绘。预读阶段不计时，完整或中断的最后一帧才开始阅读时长。
+            Refresh();
+            if (frame == null) output.WriteLine((char)1);
+            else output.WriteLine("shown " + frame[0] + " " + frame[1]);
+            if (duration > 0 && (frame == null || frame[1] != "progress")) timer.Start();
+        }
+
+        private void LayoutText(string caption, string translation, string phase)
+        {
+            text = translation;
+            if (translation.Length > 2048)
+                text = translation.Substring(0, Char.IsHighSurrogate(translation[2047]) ? 2047 : 2048) + "…";
+            using (Graphics graphics = Graphics.FromHwnd(IntPtr.Zero))
+            {
+                SizeF measured = graphics.MeasureString(text, bodyFace, maxWidth);
+                title = String.IsNullOrWhiteSpace(caption) ? "LuxTranslate" : caption;
+                if (duration == 0) title = Local("固定 · tr /hide 关闭", "Pinned · tr /hide to close") + "  ·  " + title;
+                if (translation.Length > 2048 || measured.Height > maxHeight)
+                    title = (recall ? Local("节选 · tr /last 回看", "Excerpt · tr /last to reopen") : Local("节选", "Excerpt")) + "  ·  " + title;
+                if (phase == "progress") title = Local("翻译中", "Translating") + "  ·  " + title;
+                else if (phase == "failed") title = Local("翻译中断", "Interrupted") + "  ·  " + title;
+                else if (phase == "done") title = Local("已完成", "Complete") + "  ·  " + title;
+                int titleWidth = (int)Math.Ceiling(graphics.MeasureString(title, titleFace).Width) + Px(16);
+                int width = growing || measured.Height > Px(34) ? maxWidth : (int)Math.Ceiling(measured.Width) + Px(3);
+                width = Math.Min(maxWidth, Math.Max(Math.Max(width, titleWidth), Px(142)));
+                body = new Rectangle(gap, Px(37), width, Math.Min(maxHeight, (int)Math.Ceiling(measured.Height) + Px(2)));
+            }
+        }
+
+        private void UpdateShape()
+        {
+            int w = body.Width + 2 * gap, h = body.Bottom + Px(14);
+            if (shapeHeight == h) return;
+            shapeHeight = h;
             using (GraphicsPath shape = new GraphicsPath())
             {
                 int d = Px(24);
@@ -189,12 +248,6 @@ internal static class TranslationOverlay
                 shape.AddArc(0, h - d, d, d, 90, 90);
                 shape.CloseFigure();
                 Region = new Region(shape);
-            }
-            if (duration > 0)
-            {
-                timer.Interval = duration;
-                timer.Tick += delegate { Close(); };
-                Shown += delegate { timer.Start(); };
             }
         }
 

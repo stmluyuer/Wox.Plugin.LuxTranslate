@@ -84,8 +84,13 @@ function passage(work: Unit[], index: number, enabled: boolean) {
   return group
 }
 
+// 只有整组恢复完边界与占位符才能发布 checked。fragment 仅供当前查询的临时预览。
+// 回调只入队，不在流读取或下一组请求之前等待宿主/窗口。
+export type Progress = (text: string, state: "fragment" | "checked") => void
+export type RequestEvent = (state: "request" | "response") => void
+
 // 使用输入分块快照，单句只发一次；只重试未完成的块，绝不整篇补发。
-export async function execute(e: Edition, s: Settings, p: TranslationSource, signal: AbortSignal, onProgress: (text: string) => Promise<void>, say: Labels) {
+export async function execute(e: Edition, s: Settings, p: TranslationSource, signal: AbortSignal, onProgress: Progress, say: Labels, event?: RequestEvent) {
   const settings = settingsForSource(s, p)
   const missing = getMissingConfiguration(p.provider, settings)
   e.error = undefined
@@ -146,6 +151,8 @@ export async function execute(e: Edition, s: Settings, p: TranslationSource, sig
       protectedBody = !!combined || group.length > 1 || packet.text !== unit.source
       const originals = group.length > 1 ? group.map(part => part.source).join("\n") : unit.source
       const purpose = combined ? "continuation" : item ? "context" : e.references.length ? e.contextKind ?? "context" : undefined
+      let received = false
+      event?.("request")
       const output = await translateText(
         p.provider,
         {
@@ -162,16 +169,22 @@ export async function execute(e: Edition, s: Settings, p: TranslationSource, sig
           options: { signal, purpose, references: combined ? [] : e.references, terms: matchTerms(originals, e.terms), task: e.task, tone: e.tone }
         },
         async partial => {
-          if (signal.aborted || protectedBody || Date.now() - last < 120) return
+          if (signal.aborted) return
+          if (!received && partial.trim()) {
+            received = true
+            event?.("response")
+          }
+          if (protectedBody || Date.now() - last < 120) return
           last = Date.now()
-          await onProgress((built.map(u => u.before + u.text).join("") + unit.before + partial).trimStart())
+          onProgress((built.map(u => u.before + u.text).join("") + unit.before + partial).trimStart(), "fragment")
         }
       )
       if (signal.aborted) return
+      if (!received) event?.("response")
       let translated = output.translatedText.trim()
       if (group.length > 1) {
         const segments = translated.split(/\s*\[\[LXB(\d+)\]\]\s*/)
-        if (segments.length !== group.length * 2 - 1 || group.some((_, i) => !segments[2 * i].trim() || (i && segments[2 * i - 1] !== String(i)))) {
+        if (segments.length !== group.length * 2 - 1 || group.some((_, i) => !segments[2 * i].trim() || segments[2 * i].includes("[[LX") || (i && segments[2 * i - 1] !== String(i)))) {
           e.separate = true
           throw new Error("Section alignment unavailable")
         }
@@ -205,13 +218,17 @@ export async function execute(e: Edition, s: Settings, p: TranslationSource, sig
           if (detail && !separateTitle) final += (unit.source.slice(firstLine.length).match(/^\s*/)?.[0] || "\n") + detail
         }
         if (!final) throw new Error("Empty translation")
+        // 即使原文没有占位符，也不能把模型凭空补出的控制标记当作已校验正文。
+        if (!unit.source.includes("[[LX") && (final.includes("[[LX") || detail.includes("[[LX") || e.alternative?.includes("[[LX"))) {
+          throw new Error("Translation changed protected markers")
+        }
         append(work[index], final)
         if (separateTitle) append(work[++index], detail)
       }
       if (index < work.length - 1) {
         // 切往下一次查询时，未完成的任务也能从上一个完整段落继续。
         e.units = [...built, ...work.slice(index + 1)]
-        await onProgress(built.map(u => u.before + u.text).join(""))
+        onProgress(built.map(u => u.before + u.text).join(""), "checked")
       }
     }
   } catch (error) {

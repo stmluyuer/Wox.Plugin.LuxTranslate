@@ -4,7 +4,7 @@
 
 Type `tr` followed by the original text in [Wox](https://github.com/Wox-launcher/Wox). Read the first translation, then add context or refine a single passage without retyping the rest.
 
-**1.0.0 development build · Wox 2.5.2+ · Node.js** · [Upgrade and rollback](#upgrade) · [Published versions](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/releases) · [Report an issue](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/issues)
+**1.0.1 development build · Wox 2.5.2+ · Node.js** · [Upgrade and rollback](#upgrade) · [Published versions](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/releases) · [Report an issue](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/issues)
 
 ![Example Windows strip with a translated sentence about a fix plan](screenshots/strip-en.png)
 
@@ -39,8 +39,10 @@ Typed input uses the Wox interface language and paired language for automatic di
 
 ## Selection, screenshots and the strip
 
-- A Wox quick query can use `tr /text {wox:selected_text}`. After granting text access, use the silent query `tr /bar /text {wox:selected_text}` for a non-focusing strip. The strip and pinned reader use built-in Windows components on demand. Adjust position and duration in settings. `tr /last` opens the same result in the panel. `tr /hide` closes the strip.
+- A Wox quick query can use `tr /text {wox:selected_text}`. After granting text access, use the silent query `tr /bar /text {wox:selected_text}` for a non-focusing strip. The strip and pinned reader use built-in Windows components on demand. Adjust position and duration in settings. With recent results enabled, `tr /last` opens the same result in the panel. `tr /hide` only closes the strip.
 - **[Screenshot OCR](https://github.com/stmluyuer/Wox.Plugin.ScreenshotOCR) is optional.** You can translate text without it. Existing `ocr tr` bindings work. Compatible builds can identify recognized text and pass reliable selection bounds from its built-in selector. The strip avoids that area when possible. Without bounds it uses the usual position. No image or file path is passed. On Windows, automatic mode prefers the strip for a single provider and the panel for comparisons. The screenshot display setting overrides this.
+- **Read longer captures as they finish.** For a single provider with multiple request groups, the strip shows verified passages as “Translating” and updates the same window. A title alone, unverified text or a single batch may still need to wait. An excerpt is labelled and never copied as the full translation.
+- **Reopen, hide or cancel.** With recent results enabled, `tr /last` follows the same translation in the panel without another request. `tr /hide` leaves translation running. Enter `tr /cancel` and press Enter to cancel a single-provider capture. A new capture supersedes the old one. If interrupted, use Resume on the saved result to request only unfinished parts.
 - Choose **Capture a reference** to request one matching capture. Review the reference within 90 seconds before sending, refine with 35B, cancel or translate separately. Ordinary input is never intercepted. There is no clipboard watcher. Older combinations still use plain text. For older OCR, use `tr /ocr` to signal reading input or paste a captured reference into `tr /attach`.
 - **Direct image translation is separate.** Paste or drop a PNG, JPEG or WebP image up to 5 MiB into Wox. Select a compatible recipient and language. Submitting sends the full image. Text authorization does not authorize images.
 
@@ -72,7 +74,7 @@ This is a usage example. Exact wording depends on the service.
 - **Install:** Enable the Node.js runtime in Wox 2.5.2 or newer. Open this version’s `wox.plugin.luxtranslate.wox` and confirm installation in Wox. Keep the old installer or version directory if you may need to roll back.
 - **Start fresh:** Use a regular query to confirm the text recipient. Bilibili 9B is the sole default. The optional 35B model shares the same service’s text permission. Previous filters, keys, languages, display preferences and permissions are not inherited. Set up any additional providers, glossaries or long-term history again.
 - **Data:** Version 1.0 uses a separate set of settings and records. Old keys, glossaries and history remain untouched and are not read, migrated or cleared. Keyboard bindings are not edited. Replace obsolete aliases such as `/quick` and `/ms` in your queries with `/9` and `/microsoft` as needed.
-- **Roll back:** Quit Wox. If the previous directory is still installed, move only `263fa95c-db99-4dc8-be68-784b5ae421f8@1.0.0` out of the Wox plugins folder and restart Wox. Otherwise reinstall the old package. No data deletion or OCR downgrade is required. Older versions may not read 1.0 data.
+- **Roll back:** Quit Wox. If the previous directory is still installed, move only `263fa95c-db99-4dc8-be68-784b5ae421f8@1.0.1` out of the Wox plugins folder and restart Wox. Otherwise reinstall the old package. No data deletion or OCR downgrade is required. Older versions may not read 1.0 data.
 
 ## Build from source
 

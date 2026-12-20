@@ -2,7 +2,7 @@ import type { Input, Display } from "./ui"
 import type { LanguageCode } from "./translate"
 import { parseLanguageSpec } from "./translate"
 
-export type Page = "home" | "history" | "last" | "recent" | "terms" | "read" | "literal" | "access" | "sections" | "entry" | "start" | "stop" | "help" | "attach" | "hide" | "expired"
+export type Page = "home" | "history" | "last" | "recent" | "terms" | "read" | "literal" | "access" | "sections" | "entry" | "start" | "stop" | "help" | "attach" | "hide" | "cancel" | "expired"
 export interface RequestInput {
   text: string
   page?: Page
@@ -28,7 +28,8 @@ const commands: Record<string, Page> = {
   start: "start",
   stop: "stop",
   attach: "attach",
-  hide: "hide"
+  hide: "hide",
+  cancel: "cancel"
 }
 const providers: Record<string, string> = {
   "9": "index9",

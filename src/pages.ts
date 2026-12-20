@@ -7,7 +7,7 @@ import { Notebook, sourceOf, targetOf, site, complete } from "./notebook"
 import { Desk } from "./desk"
 import { glossaryPage } from "./glossary"
 
-export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s: Settings, desk: Desk, input: RequestInput) {
+export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s: Settings, desk: Desk, input: RequestInput, cancel?: () => void) {
   const { say: t } = ui
   const { page, text } = input
   const go = (title: string, route: string, sub = ui.trigger + " " + route, preview = "") => row(title, sub, preview, [ui.link(title, route, true)])
@@ -18,7 +18,26 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
   if (page === "literal") {
     return [go(t("按原文翻译，不当作命令", "Translate literally, not as a command"), "/text " + text, brief(text), text), go(t("查看可用指令", "Show commands"), "/help")]
   }
-  if (page === "hide") return [row(t("轻译条已关闭", "Strip closed"), "", "", [ui.link(t("上次译文", "Last translation"), "/last", true)])]
+  if (page === "hide") {
+    const actions = s.rememberRecent ? [ui.link(t("上次译文", "Last translation"), "/last", true)] : []
+    return [row(t("轻译条已关闭", "Strip closed"), cancel ? t("仍在翻译 · tr /cancel 可取消", "Still translating · tr /cancel to cancel") : "", "", actions)]
+  }
+  if (page === "cancel") {
+    if (!cancel) return [row(t("没有正在翻译的截图", "No screenshot translation in progress")), home()]
+    const title = t("取消本次截图翻译", "Cancel screenshot translation")
+    return [
+      row(title, t("回车确认 · 不再交付或保存本次结果", "Press Enter · Discard this request"), "", [
+        ui.action(
+          title,
+          async ctx => {
+            cancel()
+            await fresh(ctx)
+          },
+          true
+        )
+      ])
+    ]
+  }
   if (page === "expired" || (input.attachmentKey && b.attachment?.token !== input.attachmentKey)) {
     return [
       row(t("这次补框已过期或取消 · 未发送", "Reference expired or cancelled · not sent"), t("仍可复制识别文字", "Recognized text can still be copied"), text, [
@@ -79,6 +98,7 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
     }
     if (!list.length) return missing()
     const clear = ui.action(t("清除本版历史和最近两次", "Clear current history and recent results"), async ctx => {
+      cancel?.()
       await b.clear(ctx)
       await ui.go(ctx, "")
     })
@@ -100,6 +120,7 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
           ui.action(
             t("撤回所有文字授权并结束连读", "Revoke text sharing and end reading"),
             async ctx => {
+              cancel?.()
               await b.revoke(ctx)
               await ui.notice(ctx, t("已撤回 · 下次发送前会询问", "Revoked. The next request will ask again."))
               await fresh(ctx)
@@ -192,7 +213,7 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
   const help = t("回车复制 · Ctrl+G 补说明 · Ctrl+J 精译 · Ctrl+Shift+G 带说明精译 · Alt+J 更多", "Enter to copy · Ctrl+G context · Ctrl+J refine · Ctrl+Shift+G refine with context · Alt+J more")
   const guide =
     t("读外语", "Read") +
-    "    /read · /once · /bar · /hide · /ocr\n" +
+    "    /read · /once · /bar · /hide · /cancel · /ocr\n" +
     t("精译", "Refine") +
     "    /pro · /9 · /ja:zh\n" +
     t("表达", "Write") +
@@ -200,8 +221,8 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
     t("保留字面内容", "Literal input") +
     "    /text\n\n" +
     t(
-      "例如：tr /pro /ja:zh 手紙\n常用快捷查询：tr /bar {wox:selected_text}\nOCR 交接前缀：tr /bar /ocr\n输入 /read 管理前文，/once 独立翻译。",
-      "Try tr /pro /ja:zh 手紙\nQuick query: tr /bar {wox:selected_text}\nOCR prefix: tr /bar /ocr\n/read controls context; /once translates independently."
+      "例如：tr /pro /ja:zh 手紙\n常用快捷查询：tr /bar {wox:selected_text}\nOCR 交接前缀：tr /bar /ocr\n输入 /read 管理前文，/once 独立翻译。\n截图翻译中：/last 回看（需保留最近结果），/hide 收起，/cancel 回车取消。",
+      "Try tr /pro /ja:zh 手紙\nQuick query: tr /bar {wox:selected_text}\nOCR prefix: tr /bar /ocr\n/read controls context; /once translates independently.\nCapture: /last follows progress with recent results on; /hide hides the strip; /cancel + Enter stops translation."
     )
   rows.push(row(t("输入文字，立即翻译", "Type to translate"), help, guide, [ui.link(t("单次翻译", "Translate once"), "/once ", true), ui.link(t("管理发送范围", "Manage sharing"), "/access")]))
   if (s.visibleProviders.length > 1)
@@ -218,7 +239,10 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
     )
   if (b.attachment) rows.push(go(t("待补上下文 · 查看或取消", "Pending reference · Review or cancel"), "/attach"))
   if (b.reading) rows.push(go(t("连读中 · 管理前文与结束", "Reading · Context & stop"), "/read", b.reading.label))
-  if (entries.length || b.archive.length) rows.push(go(t("上一次翻译", "Last translation"), "/last", brief(sourceOf((entries[0] || b.archive[0]).editions[(entries[0] || b.archive[0]).active]))))
+  if (cancel && s.rememberRecent) rows.unshift(go(t("查看正在翻译的截图", "View ongoing translation"), "/last"))
+  if (cancel) rows.push(go(t("取消本次截图翻译", "Cancel screenshot translation"), "/cancel"))
+  if (!cancel && (entries.length || b.archive.length))
+    rows.push(go(t("上一次翻译", "Last translation"), "/last", brief(sourceOf((entries[0] || b.archive[0]).editions[(entries[0] || b.archive[0]).active]))))
   rows.push(
     go(t("精译 · 直接使用 35B", "Refine · 35B only"), "/pro "),
     go(t("对外表达 · 保留承诺和语气", "Write · Preserve tone and commitments"), "/write "),

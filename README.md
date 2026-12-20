@@ -4,7 +4,7 @@
 
 在 [Wox](https://github.com/Wox-launcher/Wox) 里输入 `tr` 加原文，先看译文。遇到歧义，补一句背景或只精译那一段，不必重输全文。
 
-**1.0.0 开发版 · Wox 2.5.2+ · Node.js**　[升级与回退](#upgrade) · [已发布版本](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/releases) · [反馈问题](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/issues)
+**1.0.1 开发版 · Wox 2.5.2+ · Node.js**　[升级与回退](#upgrade) · [已发布版本](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/releases) · [反馈问题](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/issues)
 
 ![Windows 轻译条示例：按住 E 可分解所有未锁定的物品，已装备的物品除外。](screenshots/strip-zh.png)
 
@@ -39,8 +39,10 @@ Windows 下 **Alt+J** 打开 Wox 更多操作。可纠正识别错字、调整�
 
 ## 选词、截图和轻译条
 
-- Wox 查询快捷键可绑定 `tr /text {wox:selected_text}`。如要看一眼即走，可在首次授权后使用静默查询 `tr /bar /text {wox:selected_text}`。轻译条与固定对照窗使用 Windows 自带组件，按需启动；轻译条不接管键盘，位置、时长可调。输入 `tr /last` 可回到面板，`tr /hide` 可收起固定的轻译条。
+- Wox 查询快捷键可绑定 `tr /text {wox:selected_text}`。如要看一眼即走，可在首次授权后使用静默查询 `tr /bar /text {wox:selected_text}`。轻译条与固定对照窗使用 Windows 自带组件，按需启动；轻译条不接管键盘，位置、时长可调。默认可用 `tr /last` 回到面板，`tr /hide` 只收起轻译条。
 - **[Screenshot OCR](https://github.com/stmluyuer/Wox.Plugin.ScreenshotOCR) 独立安装**，只翻文字不需要它。已有 `ocr tr` 继续可用。兼容的版本可自动标记识别文字；内置选区能提供可靠坐标时，轻译条会尝试避开选区。没有坐标则沿用原定位，无需切换截图方式。原图和文件路径不随文字交接。Windows 自动模式下，单源截图优先轻译条，多源对照留在面板；可在设置中单独指定截图结果的显示方式。
+- **长截图不用等全文。** 当单个来源分几组翻译时，轻译条会先给出已校验的正文，标明「翻译中」，后文在同一窗口追加。只有标题、尚未校验或整张图只需一组时，可能仍要等到全文完成。放不下的内容标为「节选」，不会按节选自动复制。
+- **回看、隐藏和取消不同。** 开启「保留最近两次」时，输入 `tr /last` 可在面板继续看同一任务，不会再请求一次。输入 `tr /hide` 收起窗口后翻译仍会继续；要中止当前单源截图翻译，输入 `tr /cancel` 并回车。新截图会取代旧任务。中途断流时可从保留的结果选择「继续」，只补未完成的部分。
 - 从译文选「再框一条作参考」，90 秒内仅接收对应框选。回到翻译面板核对后才发送，可改选 35B、取消或单独翻译。普通输入不被拦截，不监听剪贴板。旧组合继续使用普通文字交接；旧 OCR 不标记来源时，可用 `tr /ocr` 显式指定阅读方向，补框则复制识别结果后用 `tr /attach` 粘贴。
 - **直接交图不同于 OCR**。在 Wox 中粘贴或拖入 PNG、JPEG、WebP 图片（最大 5 MiB），选择支持图片的服务和语言，提交后发送整张图片。文字授权不等于图片授权。
 
@@ -72,7 +74,7 @@ Windows 下 **Alt+J** 打开 Wox 更多操作。可纠正识别错字、调整�
 - **安装**：在 Wox 2.5.2 或更高版本中启用 Node.js 运行时。双击本版 `wox.plugin.luxtranslate.wox`，在 Wox 中确认。需要回退的用户请事先保留旧安装包或旧版本目录。
 - **首次使用**：先用普通查询确认文字接收方。默认只用哔哩哔哩 9B；35B 按需使用，同站两档共用文字授权。旧版多源筛选、密钥、语言、显示偏好及授权均不继承。需要其他来源、作品词表或长期历史时，在新版重新设置。
 - **数据**：1.0 使用独立的设置与记录。不读取、改写或清理旧密钥、词表和历史。旧数据仍在原处，没有迁移器。原有快捷键不被改写；若用了旧的 `/quick`、`/ms` 等别名，请改用 `/9`、`/microsoft` 等现行指令。
-- **回退**：退出 Wox。若旧版目录仍在，将 LuxTranslate 的 `263fa95c-db99-4dc8-be68-784b5ae421f8@1.0.0` 从 Wox 插件目录移出，再启动 Wox；否则重新安装保留的旧包。不必删除用户数据，也不要求一并降级 OCR。旧版不保证能读取 1.0 的数据。
+- **回退**：退出 Wox。若旧版目录仍在，将 LuxTranslate 的 `263fa95c-db99-4dc8-be68-784b5ae421f8@1.0.1` 从 Wox 插件目录移出，再启动 Wox；否则重新安装保留的旧包。不必删除用户数据，也不要求一并降级 OCR。旧版不保证能读取 1.0 的数据。
 
 ## 从源码打包
 

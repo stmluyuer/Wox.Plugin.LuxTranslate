@@ -21,7 +21,9 @@ interface ReaderOptions {
 }
 
 type WindowKind = "strip" | "reader"
-type WindowSession = { child: ChildProcess; cancel: () => void }
+type StripPhase = "progress" | "done" | "failed"
+type StripFrame = { phase: StripPhase; text: string; caption: string }
+type WindowSession = { child?: ChildProcess; cancel: () => void }
 type Group = { source: string; offset: number; line: string; fixed: boolean }
 
 const encode = (value: string) => Buffer.from(value).toString("base64")
@@ -103,6 +105,24 @@ function readerChannel(groups: Group[], lookup: ReaderOptions["lookup"], send: (
   return { receive, cancel }
 }
 
+// WinExe 本身无控制台。正文只经匿名管道，按行编码避免换行或引号被解释为控制数据。
+function launchWindow(directory: string, receive: (line: string) => void, failed: () => void) {
+  const child = spawn(join(directory, "TranslationOverlay.exe"), [], { stdio: ["pipe", "pipe", "ignore"] })
+  child.on("error", failed)
+  child.once("close", failed)
+  child.stdin.on("error", failed)
+  child.stdout.on("error", failed)
+  const replies = createInterface({ input: child.stdout })
+  replies.on("error", failed)
+  replies.on("line", receive)
+  replies.once("close", failed)
+  // stdin 不写 EOF：父进程消失时，子窗口据此自动退出；反过来不让固定窗拖住宿主退出。
+  child.unref()
+  if (child.stdin instanceof Socket) child.stdin.unref()
+  if (child.stdout instanceof Socket) child.stdout.unref()
+  return child
+}
+
 export class TranslationOverlay {
   private strip?: WindowSession
   private reader?: WindowSession
@@ -112,13 +132,91 @@ export class TranslationOverlay {
     private readonly zh = true
   ) {}
 
-  show(text: string, options: OverlayOptions): Promise<boolean> {
+  private stripHeader(options: OverlayOptions) {
     const duration = Math.min(2147483647, Math.max(0, Math.round(options.durationMs)))
     const r = options.avoid
     const coords = r ? [r.x, r.y, r.width, r.height].map(Math.round) : []
     const valid = coords[2] > 0 && coords[3] > 0 && coords.every(n => Math.abs(n) < 1000000)
     const header = [options.position, duration, this.zh ? "zh" : "en", ...(valid ? coords : [0, 0, 0, 0]), options.recall === false ? 0 : 1]
-    return this.open("strip", [header.join(" "), encode(options.caption), encode(text.slice(0, 2049))])
+    return header.join(" ")
+  }
+
+  show(text: string, options: OverlayOptions): Promise<boolean> {
+    return this.open("strip", [this.stripHeader(options), encode(options.caption), encode(text.slice(0, 2049))])
+  }
+
+  stream(options: OverlayOptions, onEvent: (event: StripPhase | "closed" | "error") => void) {
+    this.stop("strip")
+    let pending: StripFrame | undefined
+    let inFlight: StripPhase | undefined
+    let terminal = false
+    let sequence = 0
+    let timeout: NodeJS.Timeout | undefined
+    let scheduled: NodeJS.Immediate | undefined
+    const session: WindowSession = {
+      cancel: () => {
+        clearTimeout(timeout)
+        clearImmediate(scheduled)
+        pending = undefined
+      }
+    }
+    this.strip = session
+
+    const finish = (event?: "closed" | "error") => {
+      if (this.strip !== session) return
+      this.stop("strip")
+      if (event) onEvent(event)
+    }
+    const failed = () => finish("error")
+    const receive = (line: string) => {
+      if (this.strip !== session) return
+      if (line === "closed") return finish("closed")
+      if (!inFlight || line !== `shown ${sequence} ${inFlight}`) return failed()
+      clearTimeout(timeout)
+      const phase = inFlight
+      inFlight = undefined
+      onEvent(phase)
+      flush()
+    }
+
+    // 每个进程只服务一条任务。收到重绘回执才发下一帧，积压只留最新完整快照。
+    const flush = () => {
+      if (this.strip !== session || inFlight || !pending) return
+      const frame = pending
+      pending = undefined
+      inFlight = frame.phase
+      try {
+        const first = !session.child
+        if (first) {
+          if (process.platform !== "win32") return failed()
+          session.child = launchWindow(this.pluginDirectory, receive, failed)
+        }
+        const pipe = session.child?.stdin
+        if (!pipe?.writable) return failed()
+        const header = first ? this.stripHeader(options) + " stream\n" : ""
+        const packet = [++sequence, frame.phase, encode(frame.caption), encode(frame.text)].join(" ")
+        timeout = setTimeout(failed, 5000)
+        pipe.write(header + packet + "\n")
+      } catch {
+        failed()
+      }
+    }
+
+    return {
+      update: (text: string, phase: StripPhase, caption = options.caption) => {
+        if (this.strip !== session || terminal) return
+        terminal = phase !== "progress"
+        pending = { phase, text: text.slice(0, 2049), caption }
+        // Windows 冷启动 spawn 本身也有同步开销，先让翻译循环发出下一组。
+        if (!inFlight && !scheduled) {
+          scheduled = setImmediate(() => {
+            scheduled = undefined
+            flush()
+          })
+        }
+      },
+      close: () => finish()
+    }
   }
 
   read(source: string, translation: string, caption: string, options?: ReaderOptions): Promise<boolean> {
@@ -144,8 +242,8 @@ export class TranslationOverlay {
     const session = this[kind]
     this[kind] = undefined
     session?.cancel()
-    session?.child.stdin?.destroy()
-    session?.child.kill()
+    session?.child?.stdin?.destroy()
+    session?.child?.kill()
   }
 
   private open(kind: WindowKind, lines: string[], groups: Group[] = [], lookup?: ReaderOptions["lookup"]): Promise<boolean> {
@@ -153,40 +251,32 @@ export class TranslationOverlay {
     if (process.platform !== "win32") return Promise.resolve(false)
 
     return new Promise<boolean>(resolve => {
-      // WinExe 本身无控制台。正文只经匿名管道，按行编码避免换行或引号被解释为控制数据。
-      const child = spawn(join(this.pluginDirectory, "TranslationOverlay.exe"), [], { stdio: ["pipe", "pipe", "ignore"] })
-      const channel = readerChannel(groups, lookup, line => {
-        if (this[kind]?.child === child && child.stdin.writable) child.stdin.write(line + "\n")
-      })
-      this[kind] = { child, cancel: channel.cancel }
-
       const failed = (): void => {
         clearTimeout(timeout)
         // 已被下一条替换或主动关闭，不触发宿主的旧译通知兜底。
-        const superseded = this[kind]?.child !== child
+        const superseded = this[kind] !== session
         resolve(superseded)
         if (!superseded) this.stop(kind)
       }
-      const timeout = setTimeout(failed, 5000)
-      child.on("error", failed)
-      child.once("exit", channel.cancel)
-      child.once("close", failed)
-      child.stdin.on("error", failed)
-      child.stdout.on("error", failed)
-      const replies = createInterface({ input: child.stdout })
-      replies.on("line", line => {
-        if (this[kind]?.child !== child) return
-        if (line !== "\x01") {
-          void channel.receive(line).catch(failed)
-          return
-        }
-        clearTimeout(timeout)
-        // stdin 不写 EOF：父进程消失时，子窗口据此自动退出；反过来不让固定窗拖住宿主退出。
-        child.unref()
-        if (child.stdin instanceof Socket) child.stdin.unref()
-        if (child.stdout instanceof Socket) child.stdout.unref()
-        resolve(true)
+      const child = launchWindow(
+        this.pluginDirectory,
+        line => {
+          if (this[kind] !== session) return
+          if (line !== "\x01") {
+            void channel.receive(line).catch(failed)
+            return
+          }
+          clearTimeout(timeout)
+          resolve(true)
+        },
+        failed
+      )
+      const channel = readerChannel(groups, lookup, line => {
+        if (this[kind] === session && child.stdin.writable) child.stdin.write(line + "\n")
       })
+      const session = { child, cancel: channel.cancel }
+      this[kind] = session
+      const timeout = setTimeout(failed, 5000)
       child.stdin.write(lines.join("\n") + "\n")
     }).catch(() => false)
   }
