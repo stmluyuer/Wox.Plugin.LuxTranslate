@@ -45,11 +45,11 @@ export class UI {
     await this.api.ChangeQuery(c, { QueryType: "input", QueryText: this.trigger + " " + route })
   }
   async notice(c: Context, msg: string) {
-    const api = this.api as PublicAPI & { ShowToastMsg?: (c: Context, o: { Message: string }) => Promise<{ Success: boolean }> }
+    const api = this.api as PublicAPI & { ShowToastMsg: (c: Context, o: { Message: string }) => Promise<{ Success: boolean }> }
     try {
-      if ((await api.ShowToastMsg?.(c, { Message: msg }))?.Success) return
+      if ((await api.ShowToastMsg(c, { Message: msg }))?.Success) return
     } catch {
-      /* 兼容旧宿主 */
+      /* 宿主无法显示浮层时仍可发出普通通知。 */
     }
     await api.Notify(c, msg).catch(() => undefined)
   }

@@ -209,9 +209,9 @@ export class Desk {
 
   private async capture(c: Context, d: Entry, e: Edition, r?: number) {
     const api = this.ui.api as UI["api"] & {
-      GetPluginInfo?: (c: Context, args: { PluginId: string }) => Promise<{ Installed: boolean; Enabled: boolean; Ready?: boolean; Version?: string; TriggerKeywords?: string[] }>
+      GetPluginInfo: (c: Context, args: { PluginId: string }) => Promise<{ Installed: boolean; Enabled: boolean; Ready?: boolean; Version?: string; TriggerKeywords?: string[] }>
     }
-    const info = await api.GetPluginInfo?.(c, { PluginId: "76d3be7c-7f4d-4a9d-9f8a-1e8d4c6b5a2f" })
+    const info = await api.GetPluginInfo(c, { PluginId: "76d3be7c-7f4d-4a9d-9f8a-1e8d4c6b5a2f" }).catch(() => undefined)
     const keyword = info?.TriggerKeywords?.find(k => k.toLowerCase() === "ocr") || info?.TriggerKeywords?.[0]
     if (!info?.Installed || !info.Enabled || info.Ready === false || !keyword || keyword === "*") {
       return this.ui.notice(c, this.say("Screenshot OCR 不可用，可按 Ctrl+G 粘贴参考。", "Screenshot OCR unavailable. Paste context via Ctrl+G."))

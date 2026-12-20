@@ -53,7 +53,7 @@ class LuxTranslate {
     this.ui.zh = this.catalog.zh
     this.overlay = new TranslationOverlay(this.params.PluginDirectory, this.ui.zh)
     await api.OnUnload(c, async () => this.dispose())
-    await api.OnLeavePluginQuery(c, () => this.leave?.()).catch(() => undefined)
+    await api.OnLeavePluginQuery(c, () => this.leave?.())
     await api.Log(c, "Info", "LuxTranslate 1.0.0 ready · Index 9B / 35B · " + (this.ui.zh ? "zh" : "en")).catch(() => undefined)
   }
   dispose() {
@@ -288,6 +288,10 @@ class LuxTranslate {
     const originalFilter = s.visibleProviders.join(",")
     const filters = pick ? await catalog.refinements(c, s, q.Refinements) : []
     if (signal.aborted) return reply()
+    if (silent && input.page === "literal") {
+      const message = t("未识别指令，未发送。请在 Wox 中查看 tr /help。", "Unknown command. Nothing sent. See tr /help in Wox.")
+      return reply([row(message, "", "", [ui.action(message, ctx => ui.notice(ctx, message), true)])])
+    }
     if (input.page) return reply(await pages(c, ui, catalog, book, s, desk, input), filters)
     if (!input.text.trim() || /\{wox:(?:selected_text|clipboard_text)\}/i.test(input.text)) return reply()
     const available = translationSources(s)
@@ -296,7 +300,7 @@ class LuxTranslate {
     const filterChanged = originalFilter !== s.visibleProviders.join(",")
     const follow = !!lane && !filterChanged && input.mode !== "single" && input.mode !== "write" && input.origin !== "selection" && (!input.provider || wantsReading) && !input.source && !input.target
     const ids = input.provider ? [input.provider] : follow && lane ? [lane.owner] : s.visibleProviders.length ? s.visibleProviders : [s.defaultSourceId]
-    const sources = ids.map(id => available.find(p => p.id === id) || available.find(p => p.provider === id)).filter((p): p is TranslationSource => !!p)
+    const sources = ids.map(id => available.find(p => p.id === id)).filter((p): p is TranslationSource => !!p)
     if (sources.length !== ids.length) {
       return reply(
         [

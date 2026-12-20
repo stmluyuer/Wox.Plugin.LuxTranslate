@@ -31,43 +31,35 @@ const commands: Record<string, Page> = {
   hide: "hide"
 }
 const providers: Record<string, string> = {
-  quick: "index9",
   "9": "index9",
   pro: "index35",
   "35": "index35",
-  ms: "microsoft",
   microsoft: "microsoft",
   youdao: "youdao",
   caiyun: "caiyun",
-  deepl: "deepl",
-  openai: "openai",
-  claude: "claude",
-  custom: "llm_custom",
-  deepseek: "deepseek"
+  deepl: "deepl"
 }
 const owns = (obj: object, key: string) => Object.prototype.hasOwnProperty.call(obj, key)
 
 // 只在显式的指令区认操作；普通词 His、history、ms、en，包括多行中的空白，都属于原文。
 export function inputOf(q: Input): RequestInput {
-  const data = q.ContextData
-  const isSelection = q.Type === "selection"
-  const external = !isSelection && data?.["luxtranslate.ocrQuery"]?.replace(/\r\n/g, "\n") === q.RawQuery?.replace(/\r\n/g, "\n") ? data?.["luxtranslate.ocrText"] : undefined
-  const input: RequestInput = { text: "", origin: isSelection ? "selection" : external !== undefined ? "ocr" : "input", explicit: false }
-  if (isSelection) return { ...input, text: q.Selection.Text || "" }
-  let src = external === undefined ? q.Search || "" : data?.["luxtranslate.ocrOptions"] || ""
-  if (external !== undefined && src && !src.startsWith("/")) src = "/" + src
+  const input: RequestInput = { text: "", origin: q.Type === "selection" ? "selection" : "input", explicit: false }
+  if (q.Type === "selection") return { ...input, text: q.Selection.Text || "" }
+  let src = q.Search || ""
+  // 保留显式字面量入口；失效的旧开关不允许隐式变成翻译请求。
+  if (/^--(?:refresh|config)(?:=|\s|$)/i.test(src)) return { ...input, text: src, page: "literal" }
   // /ocr、/text 和 -- 将剩余文字整体视为字面输入。手动源或方向可放在它们前面。
-  let literal = external !== undefined
+  let literal = false
   while (src.startsWith("/")) {
     const match = /^\/([^\s]+)(?:[ \t]|\r?\n|$)/.exec(src)
     if (!match) return { ...input, page: "literal", text: src }
     const command = match[1].toLowerCase()
     const spec = parseLanguageSpec(command)
-    if (owns(commands, command) && external === undefined) {
+    if (owns(commands, command)) {
       return { ...input, page: commands[command], text: src.slice(match[0].length).trim(), explicit: true }
     }
     // 通知中的标识必须在字面原文之前；原文里的斜线、冒号、换行均不再解释。
-    if (command.startsWith("ref:") && external === undefined) {
+    if (command.startsWith("ref:")) {
       const token = command.slice(4)
       return { ...input, explicit: true, origin: "ocr", page: /^[0-9a-f]{32}$/.test(token) ? "attach" : "expired", attachmentKey: token, text: src.slice(match[0].length) }
     }
@@ -94,7 +86,7 @@ export function inputOf(q: Input): RequestInput {
     input.explicit = true
     src = src.slice(match[0].length).trimStart()
   }
-  input.text = external ?? (literal ? src : src.replace(/^--[ \t]/, ""))
+  input.text = literal ? src : src.replace(/^--[ \t]/, "")
   if (!input.text.trim()) input.page = input.mode === "read" ? "read" : input.explicit ? "help" : "home"
   return input
 }

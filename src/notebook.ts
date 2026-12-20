@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
 import type { Context, PublicAPI } from "@wox-launcher/wox-plugin"
-import { isIndexProvider, parseHistoryEntries, type LanguageCode } from "./translate"
+import { isIndexProvider, type LanguageCode } from "./translate"
 import type { TranslationSource, Settings } from "./catalog"
 
 export interface Term {
@@ -85,7 +85,7 @@ export function site(source: TranslationSource) {
 }
 // 同站免配置的两档模型可以共用文字授权。自配目标更换地址后要重新选择。
 export function originFor(source: TranslationSource) {
-  const key = isIndexProvider(source.provider) ? "bilibili-text-v1" : JSON.stringify([source.id, source.provider, source.row?.baseUrl, source.row?.model])
+  const key = isIndexProvider(source.provider) ? "bilibili-text-v3" : JSON.stringify([source.id, source.provider, source.row?.baseUrl, source.row?.model])
   return createHash("sha256").update(key).digest("hex")
 }
 
@@ -139,9 +139,9 @@ export class Notebook {
   }
   async init(c: Context) {
     const [allowed, glossary, history] = await Promise.all([
-      this.read<string[]>(c, "lux_text_access", []),
-      this.read(c, "lux_terms", { name: "", items: [] as Term[] }),
-      this.read<Entry[]>(c, "lux_history", [])
+      this.read<string[]>(c, "lux3_text_access", []),
+      this.read(c, "lux3_terms", { name: "", items: [] as Term[] }),
+      this.read<Entry[]>(c, "lux3_history", [])
     ])
     if (Array.isArray(allowed)) this.allowed = new Set(allowed)
     if (Array.isArray(glossary?.items)) {
@@ -150,24 +150,21 @@ export class Notebook {
     }
     if (Array.isArray(history)) this.archive = history.filter(d => d && Array.isArray(d.editions) && d.editions[d.active]?.units?.length)
   }
-  async legacy(c: Context) {
-    return parseHistoryEntries(await this.api.GetSetting(c, "translation_history"))
-  }
   ok(source: TranslationSource) {
     return this.allowed.has(originFor(source))
   }
   async allow(c: Context, sources: TranslationSource[]) {
     for (const s of sources) this.allowed.add(originFor(s))
-    await this.save(c, "lux_text_access", Array.from(this.allowed))
+    await this.save(c, "lux3_text_access", Array.from(this.allowed))
   }
   async revoke(c: Context) {
     this.allowed.clear()
     this.cancelCapture()
     this.reading = undefined
-    await this.save(c, "lux_text_access", [])
+    await this.save(c, "lux3_text_access", [])
   }
   async glossary(c: Context, name: string, items = this.books) {
-    await this.save(c, "lux_terms", { name, items })
+    await this.save(c, "lux3_terms", { name, items })
     this.book = name
     this.books = items
   }
@@ -244,10 +241,10 @@ export class Notebook {
       saved.push(entry)
       this.archive.push(entry)
     }
-    await this.save(c, "lux_history", saved)
+    await this.save(c, "lux3_history", saved)
   }
   async clear(c: Context) {
-    await this.save(c, "lux_history", [])
+    await this.save(c, "lux3_history", [])
     this.archive = []
     this.cancelCapture()
     this.current = undefined

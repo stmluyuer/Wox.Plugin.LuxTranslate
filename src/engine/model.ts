@@ -4,14 +4,14 @@ import type { LanguageCode, TranslationProvider, TranslationRequest, Translation
 import { cancelled, checkStatus, fetchWithTimeout, parseJsonResponse, requireString } from "./http"
 
 const INDEX_ENDPOINT = "https://index-translate.bilibili.com/v1/chat/completions"
-export const INDEX_MODELS = { index9: "Index-Translate-9B", index35: "Index-Translate-35B-A3B" } as const
+const INDEX_MODELS = { index9: "Index-Translate-9B", index35: "Index-Translate-35B-A3B" } as const
 
 export function isIndexProvider(provider: TranslationProvider): provider is keyof typeof INDEX_MODELS {
   return provider === "index9" || provider === "index35"
 }
 
 export function supportsAnalysis(provider: TranslationProvider): boolean {
-  return ["openai", "claude", "deepseek", "llm_custom", "openai_compatible"].includes(provider)
+  return ["openai", "claude", "deepseek", "llm_custom"].includes(provider)
 }
 
 const LANGUAGES: Record<LanguageCode, string> = {
@@ -346,12 +346,6 @@ export class IncompleteTranslationError extends Error {
 
 export type TranslationProgress = (text: string) => Promise<void>
 
-export interface StreamCallbacks {
-  onToken: (token: string) => void | Promise<void>
-  onComplete: (fullText: string) => void | Promise<void>
-  onError: (error: Error) => void | Promise<void>
-}
-
 type ModelResponse = {
   error?: unknown
   type?: string
@@ -394,9 +388,7 @@ function responseText(message: ModelResponse, provider: TranslationProvider, nam
   return requireString(text, `${name} returned an empty translation. / 未返回译文。`)
 }
 
-type ChunkHandler = (token: string, fullText: string) => void | Promise<void>
-
-async function streamText(response: Response, provider: TranslationProvider, name: string, onChunk: ChunkHandler, requireMarker: boolean): Promise<string> {
+async function streamText(response: Response, provider: TranslationProvider, name: string, onProgress: TranslationProgress): Promise<string> {
   await checkStatus(response, name)
   if (!response.body) throw new Error(`${name} returned an empty response body. / 未返回响应正文。`)
 
@@ -431,9 +423,10 @@ async function streamText(response: Response, provider: TranslationProvider, nam
     if (typeof token === "string" && token !== "") {
       raw += token
       const visible = visibleText(raw, isIndexProvider(provider))
-      const next = visible.slice(fullText.length)
-      fullText = visible
-      if (next) await onChunk(next, fullText)
+      if (visible !== fullText) {
+        fullText = visible
+        await onProgress(fullText)
+      }
     }
     if (finished(claude ? message.delta?.stop_reason : choice?.finish_reason, fullText) || message.type === "message_stop") completed = true
   }
@@ -448,10 +441,10 @@ async function streamText(response: Response, provider: TranslationProvider, nam
       if (chunk.done) break
     }
     if (buffer.trim()) await consume(buffer)
-    if (requireMarker && !completed) throw new IncompleteTranslationError("Translation incomplete: no completion marker. / 未收到结束标记。", fullText)
+    if (!completed) throw new IncompleteTranslationError("Translation incomplete: no completion marker. / 未收到结束标记。", fullText)
     return requireString(fullText, `${name} returned an empty translation. / 未返回译文。`)
   } catch (error) {
-    if (!requireMarker || !fullText || error instanceof IncompleteTranslationError || (error instanceof Error && (error.name === "AbortError" || error.message === "Query no longer visible")))
+    if (!fullText || error instanceof IncompleteTranslationError || (error instanceof Error && (error.name === "AbortError" || error.message === "Query no longer visible")))
       throw error
     throw new IncompleteTranslationError("Translation incomplete: stream interrupted. / 译文不完整，响应中断。", fullText)
   } finally {
@@ -460,25 +453,21 @@ async function streamText(response: Response, provider: TranslationProvider, nam
   }
 }
 
-function modelName(provider: TranslationProvider, streaming: boolean): string {
+function modelName(provider: TranslationProvider): string {
   if (isIndexProvider(provider)) return INDEX_MODELS[provider]
   if (provider === "claude") return "Claude"
   if (provider === "deepseek") return "DeepSeek"
   if (provider === "openai") return "OpenAI"
-  return streaming ? "Custom LLM" : "OpenAI compatible"
+  return "Custom LLM"
 }
 
-export async function translateModel(
-  provider: TranslationProvider,
-  request: TranslationRequest,
-  onProgress?: TranslationProgress,
-  providerName = modelName(provider, !!onProgress)
-): Promise<TranslationResponse> {
+export async function translateModel(provider: TranslationProvider, request: TranslationRequest, onProgress?: TranslationProgress): Promise<TranslationResponse> {
+  const providerName = modelName(provider)
   const response = await requestModel(provider, request, !!onProgress)
   // 有些兼容端点不支持流式，已返回的完整 JSON 可以直接使用，无需再次提交原文。
   const translatedText =
     onProgress && !response.headers?.get?.("content-type")?.includes("application/json")
-      ? await streamText(response, provider, providerName, (_, fullText) => onProgress(fullText), true)
+      ? await streamText(response, provider, providerName, onProgress)
       : responseText((await parseJsonResponse(response, providerName)) as ModelResponse, provider, providerName)
   if (request.options?.signal?.aborted) throw cancelled()
   if (isIndexProvider(provider) && request.options?.purpose === "word" && request.options.wordOffset !== undefined) {
@@ -489,31 +478,4 @@ export async function translateModel(
     return { translatedText: word, providerName }
   }
   return { translatedText, providerName }
-}
-
-export async function translateWithOpenAICompatible(request: TranslationRequest, providerName = "OpenAI compatible"): Promise<TranslationResponse> {
-  return translateModel("llm_custom", request, undefined, providerName)
-}
-
-export async function translateWithClaude(request: TranslationRequest): Promise<TranslationResponse> {
-  return translateModel("claude", request)
-}
-
-// 旧版回调接口按 token 推送，部分旧端点以 EOF 结束；主路径始终要求结束标记并推送累计译文。
-async function callbackStream(provider: TranslationProvider, request: TranslationRequest, name: string, callbacks: StreamCallbacks): Promise<void> {
-  try {
-    const response = await requestModel(provider, request, true)
-    const fullText = await streamText(response, provider, name, callbacks.onToken, false)
-    await callbacks.onComplete(fullText)
-  } catch (error) {
-    await callbacks.onError(error instanceof Error ? error : new Error("Translation failed. / 翻译失败。"))
-  }
-}
-
-export async function translateWithOpenAICompatibleStream(request: TranslationRequest, providerName: string, callbacks: StreamCallbacks): Promise<void> {
-  return callbackStream("llm_custom", request, providerName, callbacks)
-}
-
-export async function translateWithClaudeStream(request: TranslationRequest, callbacks: StreamCallbacks): Promise<void> {
-  return callbackStream("claude", request, "Claude", callbacks)
 }

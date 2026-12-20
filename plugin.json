@@ -5,7 +5,7 @@
   "Description": "i18n:plugin_description",
   "Author": "stmluyuer",
   "Version": "1.0.0",
-  "MinWoxVersion": "2.4.8",
+  "MinWoxVersion": "2.5.2",
   "Runtime": "nodejs",
   "Website": "https://github.com/stmluyuer/Wox.Plugin.LuxTranslate",
   "I18n": {
@@ -18,7 +18,7 @@
       "settings_group_display": "Results and history",
       "settings_group_advanced": "Advanced",
       "settings_provider": "Default source",
-      "settings_provider_tip": "Used when the provider filter is empty. In version 2, the initial default is Bilibili 9B. Previous selections are marked but not enabled.",
+      "settings_provider_tip": "Used with an empty filter. The default is Bilibili 9B. Confirm the recipient before sending text.",
       "settings_visible_providers": "Provider filter",
       "settings_visible_providers_tip": "Leave empty to use the default. This selection is shared with Filters in Wox. Selecting multiple providers sends text to each one.",
       "settings_llm_provider_table": "Online API configurations",
@@ -50,26 +50,6 @@
       "settings_show_preview_details_tip": "Show Source and Details sections in the result preview",
       "settings_enable_speech_playback": "Show speech playback buttons",
       "settings_enable_speech_playback_tip": "Add manual playback buttons to translation results. Speech never plays automatically.",
-      "action_copy_translation": "Copy translation",
-      "action_copy_source": "Copy source text",
-      "action_play_translation": "Play translation",
-      "action_retry_with": "Retry with",
-      "preview_source": "Source",
-      "preview_details": "Details",
-      "preview_provider": "Provider",
-      "preview_direction": "Direction",
-      "subtitle_source": "Source",
-      "subtitle_enter_to_copy": "Enter to copy",
-      "subtitle_detected": "detected",
-      "subtitle_history": "history",
-      "translating_title": "Translating...",
-      "translation_done_title": "Done",
-      "history_empty_title": "No translation history",
-      "history_empty_subtitle": "Translate something first.",
-      "history_no_match": "No history matched",
-      "provider_microsoft": "Microsoft (no setup)",
-      "provider_youdao": "Youdao (no setup)",
-      "provider_caiyun": "Caiyun (no setup)",
       "provider_openai": "OpenAI",
       "provider_claude": "Claude",
       "provider_deepseek": "DeepSeek",
@@ -83,19 +63,6 @@
       "lang_ar": "Arabic",
       "lang_fr": "French",
       "lang_de": "German",
-      "action_retranslate": "Translate again",
-      "image_translate_action": "Translate image",
-      "image_choose_model": "Vision model",
-      "image_choose_language": "Target language",
-      "image_no_model_title": "No vision model available",
-      "image_no_model_subtitle": "Choose a model with image input enabled in LuxTranslate settings",
-      "translation_failed_title": "Translation failed",
-      "translation_incomplete_title": "Translation incomplete",
-      "refinement_provider_title": "Translation providers",
-      "selected_providers": "Selected providers",
-      "action_use_default_provider": "Use default provider",
-      "configuration_required_title": "Configuration required",
-      "configuration_removed_title": "Model configuration is missing; choose a source in Settings",
       "settings_online_note": "Bilibili Index-Translate: 9B for everyday use, 35B for refinement. Both are online services; no model download or API key required.",
       "settings_ocr_display": "Screenshot results",
       "settings_ocr_display_auto": "Automatic (Windows strip for one provider)",
@@ -112,7 +79,9 @@
       "settings_bar_bottom": "Bottom",
       "settings_bar_duration": "Strip duration (0 to pin)",
       "settings_remember_recent": "Keep the last two results in memory",
-      "settings_remember_recent_tip": "Reopen recent results without a new request. This does not enable reading context or save history to disk."
+      "settings_remember_recent_tip": "Reopen recent results without a new request. This does not enable reading context or save history to disk.",
+      "settings_deepl": "DeepL API key (optional)",
+      "settings_deepl_tip": "Enter a key to make DeepL available. Wox stores it locally. Leave blank to disable."
     },
     "zh_CN": {
       "plugin_name": "LuxTranslate",
@@ -123,7 +92,7 @@
       "settings_group_display": "结果与历史",
       "settings_group_advanced": "高级设置",
       "settings_provider": "默认翻译源",
-      "settings_provider_tip": "筛选留空时使用。1.0 首次默认使用哔哩哔哩 9B，旧版选择仅作标记，不会自动启用。",
+      "settings_provider_tip": "筛选留空时使用。首次默认用哔哩哔哩 9B，发送文字前需确认服务商。",
       "settings_visible_providers": "翻译源筛选",
       "settings_visible_providers_tip": "留空使用默认翻译源。这里与 Wox 翻译窗口的“筛选”共用选择；多选时，原文会分别发送给每个选中的来源。",
       "settings_llm_provider_table": "在线 API 配置",
@@ -155,26 +124,6 @@
       "settings_show_preview_details_tip": "在结果预览中显示 Source 和 Details 区块",
       "settings_enable_speech_playback": "显示语音播放按钮",
       "settings_enable_speech_playback_tip": "为翻译结果添加手动播放按钮。语音不会自动播放。",
-      "action_copy_translation": "复制译文",
-      "action_copy_source": "复制原文",
-      "action_play_translation": "播放译文",
-      "action_retry_with": "使用以下翻译源重试：",
-      "preview_source": "原文",
-      "preview_details": "详情",
-      "preview_provider": "翻译源",
-      "preview_direction": "方向",
-      "subtitle_source": "原文",
-      "subtitle_enter_to_copy": "回车复制",
-      "subtitle_detected": "检测到",
-      "subtitle_history": "历史记录",
-      "translating_title": "正在翻译…",
-      "translation_done_title": "翻译完成",
-      "history_empty_title": "暂无翻译历史",
-      "history_empty_subtitle": "先翻译一些内容吧。",
-      "history_no_match": "没有匹配的历史记录",
-      "provider_microsoft": "Microsoft（免配置）",
-      "provider_youdao": "有道（免配置）",
-      "provider_caiyun": "彩云（免配置）",
       "provider_openai": "OpenAI",
       "provider_claude": "Claude",
       "provider_deepseek": "DeepSeek",
@@ -188,19 +137,6 @@
       "lang_ar": "阿拉伯语",
       "lang_fr": "法语",
       "lang_de": "德语",
-      "action_retranslate": "重新翻译",
-      "image_translate_action": "翻译图片",
-      "image_choose_model": "视觉模型",
-      "image_choose_language": "目标语言",
-      "image_no_model_title": "没有可用的视觉模型",
-      "image_no_model_subtitle": "请在 LuxTranslate 设置中选择支持图片输入的模型",
-      "translation_failed_title": "翻译失败",
-      "translation_incomplete_title": "译文不完整",
-      "refinement_provider_title": "翻译源",
-      "selected_providers": "已选翻译源",
-      "action_use_default_provider": "使用默认翻译源",
-      "configuration_required_title": "需要配置",
-      "configuration_removed_title": "模型配置已不存在，请在设置中重新选择翻译源",
       "settings_online_note": "哔哩哔哩 Index-Translate：日常用 9B，精译用 35B。两款模型都在线运行，无需下载或填写 API Key。",
       "settings_ocr_display": "截图翻译结果",
       "settings_ocr_display_auto": "自动（Windows 单源轻译条）",
@@ -217,7 +153,9 @@
       "settings_bar_bottom": "屏幕下方",
       "settings_bar_duration": "轻译条停留时间（0 为固定）",
       "settings_remember_recent": "在内存中暂留最近两条结果",
-      "settings_remember_recent_tip": "回看已有结果无需再次请求。不自动带入前文，也不启用长期历史。"
+      "settings_remember_recent_tip": "回看已有结果无需再次请求。不自动带入前文，也不启用长期历史。",
+      "settings_deepl": "DeepL API Key（可选）",
+      "settings_deepl_tip": "填写后可选择 DeepL。密钥由 Wox 保存在本机，留空不启用。"
     }
   },
   "Entry": "index.js",
@@ -251,13 +189,13 @@
     {
       "Type": "dynamic",
       "Value": {
-        "Key": "v2_default_provider"
+        "Key": "lux3_default_provider"
       }
     },
     {
       "Type": "dynamic",
       "Value": {
-        "Key": "v2_visible_providers"
+        "Key": "lux3_visible_providers"
       }
     },
     {
@@ -269,7 +207,7 @@
     {
       "Type": "select",
       "Value": {
-        "Key": "default_source_language",
+        "Key": "lux3_default_source_language",
         "Label": "i18n:settings_source",
         "Tooltip": "i18n:settings_source_tip",
         "DefaultValue": "auto",
@@ -319,7 +257,7 @@
     {
       "Type": "select",
       "Value": {
-        "Key": "default_target_language",
+        "Key": "lux3_default_target_language",
         "Label": "i18n:settings_target_language",
         "Tooltip": "i18n:settings_target_language_tip",
         "DefaultValue": "auto",
@@ -369,7 +307,7 @@
     {
       "Type": "select",
       "Value": {
-        "Key": "pair_language",
+        "Key": "lux3_pair_language",
         "Label": "i18n:settings_pair_language",
         "Tooltip": "i18n:settings_pair_language_tip",
         "DefaultValue": "auto",
@@ -432,7 +370,7 @@
     {
       "Type": "select",
       "Value": {
-        "Key": "quick_display",
+        "Key": "lux3_quick_display",
         "Label": "i18n:settings_quick_display",
         "DefaultValue": "panel",
         "Options": [
@@ -458,16 +396,30 @@
     {
       "Type": "select",
       "Value": {
-        "Key": "ocr_display",
+        "Key": "lux3_ocr_display",
         "Label": "i18n:settings_ocr_display",
         "DefaultValue": "auto",
         "Options": [
-          { "Label": "i18n:settings_ocr_display_auto", "Value": "auto" },
-          { "Label": "i18n:settings_display_panel", "Value": "panel" },
-          { "Label": "i18n:settings_display_bar", "Value": "bar" },
-          { "Label": "i18n:settings_display_copy", "Value": "copy" }
+          {
+            "Label": "i18n:settings_ocr_display_auto",
+            "Value": "auto"
+          },
+          {
+            "Label": "i18n:settings_display_panel",
+            "Value": "panel"
+          },
+          {
+            "Label": "i18n:settings_display_bar",
+            "Value": "bar"
+          },
+          {
+            "Label": "i18n:settings_display_copy",
+            "Value": "copy"
+          }
         ],
-        "Style": { "Width": 320 },
+        "Style": {
+          "Width": 320
+        },
         "Tooltip": "i18n:settings_ocr_display_tip"
       }
     },
@@ -480,7 +432,7 @@
     {
       "Type": "select",
       "Value": {
-        "Key": "bar_position",
+        "Key": "lux3_bar_position",
         "Label": "i18n:settings_bar_position",
         "DefaultValue": "cursor",
         "Options": [
@@ -505,7 +457,7 @@
     {
       "Type": "textbox",
       "Value": {
-        "Key": "bar_duration_ms",
+        "Key": "lux3_bar_duration_ms",
         "Label": "i18n:settings_bar_duration",
         "DefaultValue": "5000",
         "Suffix": "ms",
@@ -527,7 +479,7 @@
     {
       "Type": "checkbox",
       "Value": {
-        "Key": "show_preview_details",
+        "Key": "lux3_show_preview_details",
         "Label": "i18n:settings_show_preview_details",
         "Tooltip": "i18n:settings_show_preview_details_tip",
         "DefaultValue": "true",
@@ -539,7 +491,7 @@
     {
       "Type": "checkbox",
       "Value": {
-        "Key": "enable_speech_playback",
+        "Key": "lux3_enable_speech_playback",
         "Label": "i18n:settings_enable_speech_playback",
         "Tooltip": "i18n:settings_enable_speech_playback_tip",
         "DefaultValue": "false",
@@ -551,7 +503,7 @@
     {
       "Type": "checkbox",
       "Value": {
-        "Key": "remember_recent",
+        "Key": "lux3_remember_recent",
         "Label": "i18n:settings_remember_recent",
         "Tooltip": "i18n:settings_remember_recent_tip",
         "DefaultValue": "true",
@@ -563,7 +515,7 @@
     {
       "Type": "textbox",
       "Value": {
-        "Key": "history_limit",
+        "Key": "lux3_history_limit",
         "Label": "i18n:settings_history_limit",
         "Tooltip": "i18n:settings_history_limit_tip",
         "DefaultValue": "0",
@@ -599,10 +551,10 @@
     {
       "Type": "table",
       "Value": {
-        "Key": "llm_provider_table",
+        "Key": "lux3_llm_provider_table",
         "Title": "i18n:settings_llm_provider_table",
         "Tooltip": "i18n:settings_llm_provider_table_tip",
-        "DefaultValue": "[{\"name\":\"OpenAI\",\"provider\":\"openai\",\"note\":\"Needs OpenAI API key\",\"apiKey\":\"\",\"baseUrl\":\"https://api.openai.com/v1\",\"model\":\"gpt-4o-mini\"},{\"name\":\"Claude\",\"provider\":\"claude\",\"note\":\"Needs Anthropic API key\",\"apiKey\":\"\",\"baseUrl\":\"https://api.anthropic.com/v1\",\"model\":\"claude-3-5-haiku-latest\"},{\"name\":\"DeepSeek\",\"provider\":\"deepseek\",\"note\":\"Needs DeepSeek API key\",\"apiKey\":\"\",\"baseUrl\":\"https://api.deepseek.com/v1\",\"model\":\"deepseek-chat\"},{\"name\":\"Custom LLM\",\"provider\":\"llm_custom\",\"note\":\"Custom OpenAI-compatible endpoint\",\"apiKey\":\"\",\"baseUrl\":\"\",\"model\":\"\"}]",
+        "DefaultValue": "[]",
         "SortColumnKey": "name",
         "SortOrder": "asc",
         "MaxHeight": 260,
@@ -758,7 +710,20 @@
     {
       "Type": "textbox",
       "Value": {
-        "Key": "request_timeout_ms",
+        "Key": "lux3_deepl_api_key",
+        "Label": "i18n:settings_deepl",
+        "Tooltip": "i18n:settings_deepl_tip",
+        "DefaultValue": "",
+        "MaxLines": 1,
+        "Style": {
+          "Width": 520
+        }
+      }
+    },
+    {
+      "Type": "textbox",
+      "Value": {
+        "Key": "lux3_request_timeout_ms",
         "Label": "i18n:settings_timeout",
         "DefaultValue": "10000",
         "Suffix": "ms",

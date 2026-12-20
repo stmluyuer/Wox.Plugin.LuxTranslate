@@ -77,27 +77,12 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
         )
       )
     }
-    if (page === "history") {
-      // 兼容访问旧版记录；不自动迁移、不用它做前文或向任何提供方重发。
-      for (const x of await b.legacy(c)) {
-        if (![x.sourceText, x.translatedText].join("\n").toLowerCase().includes(filter)) continue
-        list.push(
-          row(
-            x.translatedText,
-            "v0.1 · " + brief(x.sourceText),
-            x.translatedText + "\n\n" + x.sourceText,
-            [ui.copy(x.translatedText, t("复制译文", "Copy"), true), ui.copy(x.sourceText, t("复制原文", "Copy original"))],
-            90
-          )
-        )
-      }
-    }
     if (!list.length) return missing()
-    const clear = ui.action(t("清除新版记录和最近两次", "Clear v2 history and recent results"), async ctx => {
+    const clear = ui.action(t("清除本版历史和最近两次", "Clear current history and recent results"), async ctx => {
       await b.clear(ctx)
       await ui.go(ctx, "")
     })
-    if (page === "history") list.push(row(t("管理新版记录", "Manage v2 history"), t("不清除旧版记录", "Legacy entries are not removed"), "", [ui.link(t("返回", "Back"), "", true), clear], 1))
+    if (page === "history") list.push(row(t("管理本版历史", "Manage current history"), t("不影响旧版记录", "Earlier versions are unaffected"), "", [ui.link(t("返回", "Back"), "", true), clear], 1))
     return list
   }
   if (page === "access") {

@@ -1,23 +1,11 @@
 import { createHash, createHmac, randomUUID } from "node:crypto"
 import { cancelled, fetchWithTimeout, parseJsonResponse, requireString } from "./engine/http"
-import { INDEX_MODELS, isIndexProvider, supportsAnalysis, translateModel, type TranslationProgress } from "./engine/model"
+import { isIndexProvider, supportsAnalysis, translateModel, type TranslationProgress } from "./engine/model"
 
-export { fetchWithTimeout } from "./engine/http"
-export {
-  INDEX_MODELS,
-  IncompleteTranslationError,
-  isIndexProvider,
-  isSupportedImagePath,
-  supportsAnalysis,
-  translateWithClaude,
-  translateWithClaudeStream,
-  translateWithOpenAICompatible,
-  translateWithOpenAICompatibleStream,
-  type StreamCallbacks,
-  type TranslationProgress
-} from "./engine/model"
+export { IncompleteTranslationError, isIndexProvider, isSupportedImagePath, supportsAnalysis } from "./engine/model"
 
-export type TranslationProvider = "index9" | "index35" | "microsoft" | "youdao" | "caiyun" | "openai" | "claude" | "deepseek" | "llm_custom" | "deepl" | "openai_compatible"
+const PROVIDERS = ["index9", "index35", "microsoft", "youdao", "caiyun", "openai", "claude", "deepseek", "llm_custom", "deepl"] as const
+export type TranslationProvider = (typeof PROVIDERS)[number]
 
 export type LanguageCode = "auto" | "zh" | "en" | "ja" | "ko" | "ru" | "ar" | "fr" | "de"
 
@@ -34,7 +22,7 @@ export const LANGUAGE_LABEL: Record<string, string> = {
 }
 
 /** Microsoft Translator API 语言代码 */
-export const LANGUAGE_MICROSOFT: Record<string, string> = {
+const LANGUAGE_MICROSOFT: Record<string, string> = {
   zh: "zh-Hans",
   en: "en",
   ja: "ja",
@@ -46,7 +34,7 @@ export const LANGUAGE_MICROSOFT: Record<string, string> = {
 }
 
 /** DeepL API 语言代码 */
-export const LANGUAGE_DEEPL: Record<string, string> = {
+const LANGUAGE_DEEPL: Record<string, string> = {
   zh: "ZH",
   en: "EN-US",
   ja: "JA",
@@ -58,11 +46,9 @@ export const LANGUAGE_DEEPL: Record<string, string> = {
 }
 
 export interface PluginSettings {
-  defaultProvider: TranslationProvider
   defaultSourceId: string
   visibleProviders: string[]
   providerRows: ProviderTableRow[]
-  sourceId?: string
   defaultSourceLanguage: LanguageCode
   defaultTargetLanguage: LanguageCode
   /** 配对语言：当源语言等于 Wox 界面语言时翻译成此语言 */
@@ -80,18 +66,6 @@ export interface PluginSettings {
   showPreviewDetails: boolean
   enableSpeechPlayback: boolean
   historyLimit: number
-}
-
-export interface ParsedQuery {
-  provider: TranslationProvider
-  text: string
-  forcedProvider: boolean
-  /** 用户通过 tr 指令指定的目标语言，覆盖设置中的目标语言 */
-  targetLanguage?: LanguageCode
-  /** 用户通过 tr 指令指定的源语言，覆盖设置中的源语言 */
-  sourceLanguage?: LanguageCode
-  forceRefresh?: boolean
-  configurationId?: string
 }
 
 export interface LanguageDirection {
@@ -127,22 +101,9 @@ export interface TranslationResponse {
   detectedSourceLanguage?: string
 }
 
-export interface TranslationHistoryEntry {
-  sourceText: string
-  translatedText: string
-  provider: TranslationProvider
-  providerName: string
-  sourceLanguage: LanguageCode
-  targetLanguage: LanguageCode
-  detectedSourceLanguage?: string
-  timestamp: number
-  configurationKey?: string
-  configurationId?: string
-}
-
 export interface ProviderTableRow {
   id?: string
-  provider?: string
+  provider?: TranslationProvider
   name?: string
   note?: string
   apiKey?: string
@@ -154,26 +115,6 @@ export interface ProviderTableRow {
   requestTimeoutMs?: string
 }
 
-const PROVIDER_ALIASES: Record<string, TranslationProvider> = {
-  index9: "index9",
-  index35: "index35",
-  ms: "microsoft",
-  microsoft: "microsoft",
-  youdao: "youdao",
-  yd: "youdao",
-  caiyun: "caiyun",
-  cy: "caiyun",
-  deepl: "deepl",
-  openai: "openai",
-  claude: "claude",
-  anthropic: "claude",
-  deepseek: "deepseek",
-  custom: "llm_custom",
-  llm: "llm_custom",
-  llm_custom: "llm_custom",
-  openai_compatible: "llm_custom"
-}
-
 const MICROSOFT_TRANSLATOR_PRIVATE_KEY = Buffer.from([
   0xa2, 0x29, 0x3a, 0x3d, 0xd0, 0xdd, 0x32, 0x73, 0x97, 0x7a, 0x64, 0xdb, 0xc2, 0xf3, 0x27, 0xf5, 0xd7, 0xbf, 0x87, 0xd9, 0x45, 0x9d, 0xf0, 0x5a, 0x09, 0x66, 0xc6, 0x30, 0xc6, 0x6a, 0xaa, 0x84, 0x9a,
   0x41, 0xaa, 0x94, 0x3a, 0xa8, 0xd5, 0x1a, 0x6e, 0x4d, 0xaa, 0xc9, 0xa3, 0x70, 0x12, 0x35, 0xc7, 0xeb, 0x12, 0xf6, 0xe8, 0x23, 0x07, 0x9e, 0x47, 0x10, 0x95, 0x91, 0x88, 0x55, 0xd8, 0x17
@@ -182,7 +123,6 @@ const CAIYUN_DEFAULT_TOKEN = "token:qgemv4jr1y38jyq6vhvi"
 const CAIYUN_BROWSER_ID = "beba19f9d7f10c74c98334c9e8afcd34"
 
 export const DEFAULT_SETTINGS: PluginSettings = {
-  defaultProvider: "index9",
   defaultSourceId: "index9",
   visibleProviders: [],
   providerRows: [],
@@ -190,74 +130,19 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   defaultTargetLanguage: "auto",
   pairLanguage: "auto",
   deeplApiKey: "",
-  openaiBaseUrl: "https://api.openai.com/v1",
+  openaiBaseUrl: "",
   openaiApiKey: "",
-  openaiModel: "gpt-4o-mini",
+  openaiModel: "",
   requestTimeoutMs: 10000,
   showPreviewDetails: true,
   enableSpeechPlayback: false,
-  historyLimit: 10
-}
-
-export function normalizeProvider(value: string): TranslationProvider {
-  if (value === "openai_compatible") {
-    return "llm_custom"
-  }
-  if (isTranslationProvider(value)) {
-    return value
-  }
-  return DEFAULT_SETTINGS.defaultProvider
-}
-
-function isTranslationProvider(value: string): value is TranslationProvider {
-  return (
-    value === "index9" ||
-    value === "index35" ||
-    value === "microsoft" ||
-    value === "youdao" ||
-    value === "caiyun" ||
-    value === "openai" ||
-    value === "claude" ||
-    value === "deepseek" ||
-    value === "llm_custom" ||
-    value === "deepl" ||
-    value === "openai_compatible"
-  )
+  historyLimit: 0
 }
 
 export const LANGUAGE_CODES: LanguageCode[] = ["auto", "zh", "en", "ja", "ko", "ru", "ar", "fr", "de"]
 
 export function isValidLanguageCode(value: string): value is LanguageCode {
   return LANGUAGE_CODES.includes(value as LanguageCode)
-}
-
-export function parseProviderList(value: string): TranslationProvider[] {
-  const providers: TranslationProvider[] = []
-
-  let rawValues = value.split(",")
-  try {
-    const parsed = JSON.parse(value) as unknown
-    if (Array.isArray(parsed)) {
-      rawValues = parsed.filter(item => typeof item === "string")
-    }
-  } catch {
-    // Wox commonly stores multi-select values as a comma separated string.
-  }
-
-  for (const rawValue of rawValues) {
-    const trimmed = rawValue.trim()
-    if (trimmed === "") {
-      continue
-    }
-    if (!isTranslationProvider(trimmed)) {
-      continue
-    }
-    const provider = normalizeProvider(trimmed)
-    if (!providers.includes(provider)) {
-      providers.push(provider)
-    }
-  }
-  return providers
 }
 
 export function parseProviderTableRows(value: string): ProviderTableRow[] {
@@ -272,66 +157,14 @@ export function parseProviderTableRows(value: string): ProviderTableRow[] {
     }
 
     return (parsed as (Omit<ProviderTableRow, "supportsImage"> & { supportsImage?: unknown })[])
-      .filter(row => typeof row === "object" && row !== null && typeof row.provider === "string" && isTranslationProvider(row.provider))
+      .filter(row => typeof row === "object" && row !== null && typeof row.provider === "string" && PROVIDERS.includes(row.provider))
       .map(({ supportsImage, ...row }) => {
-        const normalizedRow = { ...row, provider: normalizeProvider(row.provider!) }
-        if (supportsImage === undefined) return normalizedRow
-        return { ...normalizedRow, supportsImage: supportsImage === true || supportsImage === "true" }
+        if (supportsImage === undefined) return row
+        return { ...row, supportsImage: supportsImage === true || supportsImage === "true" }
       })
   } catch {
     return []
   }
-}
-
-export function parseHistoryEntries(value: string): TranslationHistoryEntry[] {
-  if (value.trim() === "") {
-    return []
-  }
-
-  try {
-    const parsed = JSON.parse(value) as unknown
-    if (!Array.isArray(parsed)) {
-      return []
-    }
-
-    return parsed.filter((item): item is TranslationHistoryEntry => {
-      if (typeof item !== "object" || item === null) {
-        return false
-      }
-      const candidate = item as Partial<TranslationHistoryEntry>
-      return (
-        typeof candidate.sourceText === "string" &&
-        typeof candidate.translatedText === "string" &&
-        typeof candidate.provider === "string" &&
-        typeof candidate.providerName === "string" &&
-        typeof candidate.sourceLanguage === "string" &&
-        typeof candidate.targetLanguage === "string" &&
-        typeof candidate.timestamp === "number"
-      )
-    })
-  } catch {
-    return []
-  }
-}
-
-export function historyKeyMatches(entry: TranslationHistoryEntry, provider: TranslationProvider, sourceText: string, direction: LanguageDirection, configurationKey?: string): boolean {
-  return (
-    entry.provider === provider &&
-    entry.sourceText === sourceText &&
-    entry.sourceLanguage === direction.sourceLanguage &&
-    entry.targetLanguage === direction.targetLanguage &&
-    entry.configurationKey === configurationKey
-  )
-}
-
-function sameHistoryEntry(left: TranslationHistoryEntry, right: TranslationHistoryEntry): boolean {
-  return (
-    left.provider === right.provider &&
-    left.sourceText === right.sourceText &&
-    left.sourceLanguage === right.sourceLanguage &&
-    left.targetLanguage === right.targetLanguage &&
-    left.configurationKey === right.configurationKey
-  )
 }
 
 export function isLanguageModelProvider(provider: TranslationProvider): boolean {
@@ -340,111 +173,6 @@ export function isLanguageModelProvider(provider: TranslationProvider): boolean 
 
 export function supportsImageTranslation(provider: TranslationProvider, supportsImage?: boolean): boolean {
   return isLanguageModelProvider(provider) && (supportsImage ?? isIndexProvider(provider))
-}
-
-export function translationConfigurationKey(provider: TranslationProvider, settings: PluginSettings): string | undefined {
-  if (isIndexProvider(provider)) return INDEX_MODELS[provider]
-  if (!isLanguageModelProvider(provider)) return undefined
-  // Model, endpoint, and account changes must not reuse another configuration's translation.
-  // Hash the inputs so history never stores a second copy of the credential.
-  return createHash("sha256")
-    .update(
-      JSON.stringify([
-        provider,
-        settings.openaiBaseUrl.replace(/\/+$/, ""),
-        settings.openaiModel,
-        settings.openaiApiKey,
-        settings.sourceId,
-        settings.temperature,
-        settings.reasoningEffort,
-        settings.requestTimeoutMs
-      ])
-    )
-    .digest("hex")
-}
-
-export function trimHistoryEntries(entries: TranslationHistoryEntry[], historyLimit: number): TranslationHistoryEntry[] {
-  return entries.slice(0, Math.max(0, historyLimit))
-}
-
-export function upsertHistoryEntry(entries: TranslationHistoryEntry[], entry: TranslationHistoryEntry, historyLimit: number): TranslationHistoryEntry[] {
-  const withoutDuplicate = entries.filter(existing => !sameHistoryEntry(existing, entry))
-  return trimHistoryEntries(
-    [entry, ...withoutDuplicate].sort((left, right) => right.timestamp - left.timestamp),
-    historyLimit
-  )
-}
-
-function normalizeHistorySearchText(text: string): string {
-  return text.trim().toLowerCase()
-}
-
-export function searchHistoryEntries(entries: TranslationHistoryEntry[], query: string): TranslationHistoryEntry[] {
-  const normalizedQuery = normalizeHistorySearchText(query)
-  if (normalizedQuery === "") {
-    return entries
-  }
-
-  return entries.filter(entry => {
-    const source = normalizeHistorySearchText(entry.sourceText)
-    const translated = normalizeHistorySearchText(entry.translatedText)
-    return source.includes(normalizedQuery) || translated.includes(normalizedQuery)
-  })
-}
-
-export function parseTranslationQuery(search: string, defaultProvider: TranslationProvider): ParsedQuery {
-  const trimmed = search.trim()
-  if (trimmed === "") {
-    return { provider: defaultProvider, text: "", forcedProvider: false }
-  }
-
-  const words = trimmed.split(/\s+/)
-  let idx = 0
-  let provider = defaultProvider
-  let forcedProvider = false
-  let targetLanguage: LanguageCode | undefined
-  let sourceLanguage: LanguageCode | undefined
-  let forceRefresh = false
-  let configurationId: string | undefined
-
-  // 1. 检查第一个单词是否是翻译源别名
-  const first = words[0].toLowerCase()
-  const providerAlias = PROVIDER_ALIASES[first]
-  if (providerAlias) {
-    provider = providerAlias
-    forcedProvider = true
-    idx++
-  }
-
-  if (forcedProvider && words[idx]?.startsWith("--config=")) {
-    configurationId = words[idx].slice("--config=".length)
-    idx++
-  }
-
-  if (words[idx] === "--refresh") {
-    forceRefresh = true
-    idx++
-  }
-
-  // 2. 检查下一个单词是否是语言规格（en:zh / :zh / zh）
-  if (idx < words.length) {
-    const spec = parseLanguageSpec(words[idx].toLowerCase())
-    if (spec) {
-      targetLanguage = spec.targetLanguage
-      sourceLanguage = spec.sourceLanguage
-      idx++
-    }
-  }
-
-  // Only consume command tokens; splitting and joining the body destroys paragraphs and indentation.
-  let textStart = 0
-  for (let token = 0; token < idx; token++) {
-    const match = /^[^\s]+\s*/.exec(trimmed.slice(textStart))
-    textStart += match?.[0].length || 0
-  }
-  const text = trimmed.slice(textStart)
-
-  return { provider, text, forcedProvider, targetLanguage, sourceLanguage, forceRefresh, configurationId }
 }
 
 /** 解析语言规格指令，支持格式：zh / :zh / en:zh / auto:zh */
@@ -597,7 +325,7 @@ export function getMissingConfiguration(provider: TranslationProvider, settings:
     if (effort !== undefined && !["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(effort)) {
       return "Invalid reasoning effort; select a supported value or Model default. / 推理强度无效，请选择支持的值或模型默认。"
     }
-    if (effort !== undefined && !["openai", "llm_custom", "openai_compatible"].includes(provider)) {
+    if (effort !== undefined && !["openai", "llm_custom"].includes(provider)) {
       return "Reasoning effort is only supported here for OpenAI and explicitly configured compatible endpoints. Set Claude/DeepSeek to Model default. / 此推理强度选项仅用于 OpenAI 和兼容接口，Claude/DeepSeek 请选模型默认。"
     }
     // 只拦截官方明确的模型约束，未知模型由服务端判断，避免猜测能力。
@@ -647,7 +375,7 @@ async function requestMicrosoftTranslation(request: TranslationRequest): Promise
   )
 }
 
-export async function translateWithMicrosoft(request: TranslationRequest): Promise<TranslationResponse> {
+async function translateWithMicrosoft(request: TranslationRequest): Promise<TranslationResponse> {
   const response = await requestMicrosoftTranslation(request)
   const json = (await parseJsonResponse(response, "Microsoft")) as Array<{
     detectedLanguage?: { language?: string }
@@ -662,7 +390,7 @@ export async function translateWithMicrosoft(request: TranslationRequest): Promi
   }
 }
 
-export async function translateWithDeepL(request: TranslationRequest): Promise<TranslationResponse> {
+async function translateWithDeepL(request: TranslationRequest): Promise<TranslationResponse> {
   const endpoint = "https://api-free.deepl.com/v2/translate"
   const body: Record<string, unknown> = {
     text: [request.text],
@@ -697,7 +425,7 @@ export async function translateWithDeepL(request: TranslationRequest): Promise<T
   }
 }
 
-export async function translateWithYoudao(request: TranslationRequest): Promise<TranslationResponse> {
+async function translateWithYoudao(request: TranslationRequest): Promise<TranslationResponse> {
   const mysticTime = String(Date.now())
   const client = "deskdict"
   const product = "deskdict"
@@ -833,7 +561,7 @@ async function getCaiyunJwt(request: TranslationRequest): Promise<string> {
   return requireString(json.jwt, "Caiyun returned an empty JWT.")
 }
 
-export async function translateWithCaiyun(request: TranslationRequest): Promise<TranslationResponse> {
+async function translateWithCaiyun(request: TranslationRequest): Promise<TranslationResponse> {
   if (!["zh", "en"].includes(request.direction.targetLanguage)) {
     throw new Error("Caiyun only supports Chinese and English target languages.")
   }
@@ -886,10 +614,6 @@ export async function translateWithCaiyun(request: TranslationRequest): Promise<
     translatedText,
     providerName: "Caiyun"
   }
-}
-
-export function collapseExtraBlankLines(text: string): string {
-  return text.replace(/\n{3,}/g, "\n")
 }
 
 export async function translateText(provider: TranslationProvider, request: TranslationRequest, onProgress?: TranslationProgress): Promise<TranslationResponse> {

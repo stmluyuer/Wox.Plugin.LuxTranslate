@@ -1,26 +1,4 @@
-import {
-  collapseExtraBlankLines,
-  DEFAULT_SETTINGS,
-  detectLanguage,
-  getMissingConfiguration,
-  historyKeyMatches,
-  parseHistoryEntries,
-  parseProviderList,
-  parseProviderTableRows,
-  parseTranslationQuery,
-  resolveLanguageDirection,
-  searchHistoryEntries,
-  StreamCallbacks,
-  translateWithCaiyun,
-  translateWithDeepL,
-  translateWithMicrosoft,
-  translateWithClaude,
-  translateWithClaudeStream,
-  translateWithOpenAICompatible,
-  translateWithOpenAICompatibleStream,
-  translateWithYoudao,
-  upsertHistoryEntry
-} from "../translate"
+import { DEFAULT_SETTINGS, detectLanguage, getMissingConfiguration, parseLanguageSpec, parseProviderTableRows, resolveLanguageDirection, translateText } from "../translate"
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -51,26 +29,6 @@ function caiyunEncrypt(plainText: string): string {
     .map(char => map[char] ?? char)
     .join("")
 }
-
-describe("collapseExtraBlankLines", () => {
-  test("collapses 3+ consecutive newlines to one", () => {
-    expect(collapseExtraBlankLines("a\n\n\n\nb")).toBe("a\nb")
-    expect(collapseExtraBlankLines("line1\n\n\n\n\nline2")).toBe("line1\nline2")
-  })
-
-  test("preserves single and double newlines", () => {
-    expect(collapseExtraBlankLines("a\nb")).toBe("a\nb")
-    expect(collapseExtraBlankLines("a\n\nb")).toBe("a\n\nb")
-  })
-
-  test("returns text without newlines unchanged", () => {
-    expect(collapseExtraBlankLines("hello world")).toBe("hello world")
-  })
-
-  test("returns empty string unchanged", () => {
-    expect(collapseExtraBlankLines("")).toBe("")
-  })
-})
 
 describe("language detection (8 languages)", () => {
   test("detects Chinese via CJK", () => {
@@ -159,163 +117,37 @@ describe("resolveLanguageDirection (8 languages)", () => {
   })
 })
 
-describe("query parsing", () => {
-  test("uses default provider when no provider command is present", () => {
-    expect(parseTranslationQuery("hello world", "microsoft")).toMatchObject({
-      provider: "microsoft",
-      text: "hello world",
-      forcedProvider: false
-    })
-  })
-
-  test("parses provider commands", () => {
-    expect(parseTranslationQuery("ms hello", "deepl")).toMatchObject({ provider: "microsoft", text: "hello", forcedProvider: true })
-    expect(parseTranslationQuery("deepl hello", "microsoft")).toMatchObject({ provider: "deepl", text: "hello", forcedProvider: true })
-    expect(parseTranslationQuery("ai hello", "microsoft")).toMatchObject({ provider: "microsoft", text: "ai hello", forcedProvider: false })
-    expect(parseTranslationQuery("openai hello", "microsoft")).toMatchObject({ provider: "openai", text: "hello", forcedProvider: true })
-    expect(parseTranslationQuery("claude hello", "microsoft")).toMatchObject({ provider: "claude", text: "hello", forcedProvider: true })
-    expect(parseTranslationQuery("deepseek hello", "microsoft")).toMatchObject({ provider: "deepseek", text: "hello", forcedProvider: true })
-    expect(parseTranslationQuery("custom hello", "microsoft")).toMatchObject({ provider: "llm_custom", text: "hello", forcedProvider: true })
-  })
-
+describe("language and model settings", () => {
   test("parses target language from bare code", () => {
-    expect(parseTranslationQuery("zh hello world", "microsoft")).toMatchObject({
-      provider: "microsoft",
-      text: "hello world",
-      targetLanguage: "zh",
-      forcedProvider: false
-    })
-    expect(parseTranslationQuery("en hello", "microsoft")).toMatchObject({
-      provider: "microsoft",
-      text: "hello",
-      targetLanguage: "en"
-    })
-    expect(parseTranslationQuery("ja hello", "microsoft")).toMatchObject({
-      provider: "microsoft",
-      text: "hello",
-      targetLanguage: "ja"
-    })
+    expect(parseLanguageSpec("zh")).toEqual({ targetLanguage: "zh" })
+    expect(parseLanguageSpec("en")).toEqual({ targetLanguage: "en" })
+    expect(parseLanguageSpec("ja")).toEqual({ targetLanguage: "ja" })
   })
 
   test("parses source:target language spec", () => {
-    expect(parseTranslationQuery("en:zh hello", "microsoft")).toMatchObject({
-      provider: "microsoft",
-      text: "hello",
-      sourceLanguage: "en",
-      targetLanguage: "zh"
-    })
-    expect(parseTranslationQuery("ja:en こんにちは", "microsoft")).toMatchObject({
-      provider: "microsoft",
-      text: "こんにちは",
-      sourceLanguage: "ja",
-      targetLanguage: "en"
-    })
+    expect(parseLanguageSpec("en:zh")).toEqual({ sourceLanguage: "en", targetLanguage: "zh" })
+    expect(parseLanguageSpec("ja:en")).toEqual({ sourceLanguage: "ja", targetLanguage: "en" })
   })
 
   test("parses auto:zh and :zh syntax", () => {
-    expect(parseTranslationQuery("auto:zh hello", "microsoft")).toMatchObject({
-      provider: "microsoft",
-      text: "hello",
-      targetLanguage: "zh",
-      sourceLanguage: "auto"
-    })
-    expect(parseTranslationQuery(":zh hello", "microsoft")).toMatchObject({
-      provider: "microsoft",
-      text: "hello",
-      targetLanguage: "zh"
-    })
-  })
-
-  test("parses provider + target language combo", () => {
-    expect(parseTranslationQuery("ms zh hello", "deepl")).toMatchObject({
-      provider: "microsoft",
-      text: "hello",
-      targetLanguage: "zh",
-      forcedProvider: true
-    })
-    expect(parseTranslationQuery("deepl en:ja hello world", "microsoft")).toMatchObject({
-      provider: "deepl",
-      text: "hello world",
-      sourceLanguage: "en",
-      targetLanguage: "ja",
-      forcedProvider: true
-    })
+    expect(parseLanguageSpec("auto:zh")).toEqual({ sourceLanguage: "auto", targetLanguage: "zh" })
+    expect(parseLanguageSpec(":zh")).toEqual({ targetLanguage: "zh" })
   })
 
   test("ignores non-language words as target spec", () => {
-    expect(parseTranslationQuery("hello world", "microsoft")).toMatchObject({
-      provider: "microsoft",
-      text: "hello world",
-      targetLanguage: undefined
-    })
-    expect(parseTranslationQuery("xx hello", "microsoft")).toMatchObject({
-      provider: "microsoft",
-      text: "xx hello",
-      targetLanguage: undefined
-    })
-  })
-
-  test("preserves newlines in text portion", () => {
-    expect(parseTranslationQuery("hello\nworld\n\ntest", "microsoft")).toMatchObject({
-      provider: "microsoft",
-      text: "hello\nworld\n\ntest",
-      forcedProvider: false
-    })
-    expect(parseTranslationQuery("ms zh line1\nline2\n\nline3", "deepl")).toMatchObject({
-      provider: "microsoft",
-      text: "line1\nline2\n\nline3",
-      targetLanguage: "zh",
-      forcedProvider: true
-    })
-  })
-
-  test("parses visible provider lists", () => {
-    expect(parseProviderList("microsoft,openai,deepseek,openai")).toEqual(["microsoft", "openai", "deepseek"])
-    expect(parseProviderList(JSON.stringify(["deepl", "unknown"]))).toEqual(["deepl"])
-    expect(parseProviderList("openai_compatible,llm_custom")).toEqual(["llm_custom"])
-    expect(parseProviderList("")).toEqual([])
+    expect(parseLanguageSpec("hello")).toBeNull()
+    expect(parseLanguageSpec("xx")).toBeNull()
   })
 
   test("parses provider configuration rows", () => {
-    const rows = [{ provider: "microsoft" }, { provider: "openai", apiKey: "openai-key", baseUrl: "https://example.com/v1", model: "model-a" }, { provider: "unknown" }]
-    expect(parseProviderTableRows(JSON.stringify(rows))).toHaveLength(2)
-    expect(parseProviderTableRows(JSON.stringify(rows))[1]).toMatchObject({ provider: "openai", apiKey: "openai-key", baseUrl: "https://example.com/v1", model: "model-a" })
-    expect(parseProviderTableRows(JSON.stringify([{ provider: "openai_compatible", apiKey: "custom-key" }]))).toEqual([{ provider: "llm_custom", apiKey: "custom-key" }])
+    const rows = [{ id: "a", provider: "llm_custom" }, { id: "b", provider: "openai", apiKey: "openai-key", baseUrl: "https://example.com/v1", model: "model-a" }]
+    expect(parseProviderTableRows(JSON.stringify([...rows, { provider: "unknown" }]))).toEqual(rows)
   })
-})
 
-describe("configuration checks", () => {
   test("reports missing provider settings", () => {
     expect(getMissingConfiguration("microsoft", DEFAULT_SETTINGS)).toBeNull()
     expect(getMissingConfiguration("deepl", DEFAULT_SETTINGS)).toContain("DeepL API key")
-    expect(getMissingConfiguration("openai", DEFAULT_SETTINGS)).toContain("API key")
-  })
-})
-
-describe("translation history", () => {
-  test("parses, searches, upserts, and matches history entries", () => {
-    const direction = resolveLanguageDirection("hello", "auto", "zh")
-    const firstEntry = {
-      sourceText: "hello",
-      translatedText: "你好",
-      provider: "microsoft" as const,
-      providerName: "Microsoft",
-      sourceLanguage: direction.sourceLanguage,
-      targetLanguage: direction.targetLanguage,
-      timestamp: 1
-    }
-    const secondEntry = {
-      ...firstEntry,
-      sourceText: "world",
-      translatedText: "世界",
-      timestamp: 2
-    }
-
-    const entries = upsertHistoryEntry(upsertHistoryEntry([], firstEntry, 10), secondEntry, 1)
-    expect(entries).toEqual([secondEntry])
-    expect(searchHistoryEntries([firstEntry, secondEntry], "hell")).toEqual([firstEntry])
-    expect(parseHistoryEntries(JSON.stringify([firstEntry]))).toEqual([firstEntry])
-    expect(historyKeyMatches(firstEntry, "microsoft", "hello", direction)).toBe(true)
+    expect(getMissingConfiguration("openai", { ...DEFAULT_SETTINGS, openaiBaseUrl: "https://example.com/v1" })).toContain("API key")
   })
 })
 
@@ -338,7 +170,7 @@ describe("provider requests", () => {
     )
     global.fetch = fetchMock as typeof fetch
 
-    const result = await translateWithMicrosoft({
+    const result = await translateText("microsoft", {
       text: "hello",
       direction: resolveLanguageDirection("hello", "auto", "zh"),
       settings: DEFAULT_SETTINGS
@@ -363,7 +195,7 @@ describe("provider requests", () => {
     )
     global.fetch = fetchMock as typeof fetch
 
-    const result = await translateWithMicrosoft({
+    const result = await translateText("microsoft", {
       text: "world",
       direction: resolveLanguageDirection("world", "en", "zh"),
       settings: DEFAULT_SETTINGS
@@ -379,7 +211,7 @@ describe("provider requests", () => {
     const fetchMock = jest.fn(async () => jsonResponse({ translations: [{ detected_source_language: "EN", text: "你好" }] }))
     global.fetch = fetchMock as typeof fetch
 
-    const result = await translateWithDeepL({
+    const result = await translateText("deepl", {
       text: "hello",
       direction: resolveLanguageDirection("hello", "auto", "zh"),
       settings: { ...DEFAULT_SETTINGS, deeplApiKey: "secret" }
@@ -396,7 +228,7 @@ describe("provider requests", () => {
     const fetchMock = jest.fn(async () => jsonResponse({ choices: [{ message: { content: "你好" } }] }))
     global.fetch = fetchMock as typeof fetch
 
-    const result = await translateWithOpenAICompatible({
+    const result = await translateText("llm_custom", {
       text: "hello",
       direction: resolveLanguageDirection("hello", "auto", "zh"),
       settings: { ...DEFAULT_SETTINGS, openaiApiKey: "token", openaiBaseUrl: "https://example.com/v1/", openaiModel: "model-a" }
@@ -413,7 +245,7 @@ describe("provider requests", () => {
     const fetchMock = jest.fn(async () => jsonResponse({ content: [{ type: "text", text: "你好" }] }))
     global.fetch = fetchMock as typeof fetch
 
-    const result = await translateWithClaude({
+    const result = await translateText("claude", {
       text: "hello",
       direction: resolveLanguageDirection("hello", "auto", "zh"),
       settings: { ...DEFAULT_SETTINGS, openaiApiKey: "token", openaiBaseUrl: "https://api.anthropic.com/v1/", openaiModel: "claude-test" }
@@ -430,7 +262,7 @@ describe("provider requests", () => {
     const fetchMock = jest.fn(async () => jsonResponse({ translateResult: [[{ tgt: "你好" }]] }))
     global.fetch = fetchMock as typeof fetch
 
-    const result = await translateWithYoudao({
+    const result = await translateText("youdao", {
       text: "hello",
       direction: resolveLanguageDirection("hello", "auto", "zh"),
       settings: DEFAULT_SETTINGS
@@ -453,7 +285,7 @@ describe("provider requests", () => {
     global.fetch = fetchMock as typeof fetch
 
     const direction = resolveLanguageDirection("hello", "auto", "zh")
-    const result = await translateWithCaiyun({
+    const result = await translateText("caiyun", {
       text: "hello",
       direction,
       settings: DEFAULT_SETTINGS
@@ -475,7 +307,7 @@ describe("provider requests", () => {
     global.fetch = jest.fn() as typeof fetch
 
     await expect(
-      translateWithCaiyun({
+      translateText("caiyun", {
         text: "hello",
         direction: resolveLanguageDirection("hello", "auto", "ja"),
         settings: DEFAULT_SETTINGS
@@ -488,7 +320,7 @@ describe("provider requests", () => {
     global.fetch = jest.fn(async () => jsonResponse({ error: "bad key" }, 403)) as typeof fetch
 
     await expect(
-      translateWithDeepL({
+      translateText("deepl", {
         text: "hello",
         direction: resolveLanguageDirection("hello", "auto", "zh"),
         settings: { ...DEFAULT_SETTINGS, deeplApiKey: "bad" }
@@ -514,179 +346,25 @@ function sseResponse(chunks: string[]): Response {
   } as unknown as Response
 }
 
-function sseErrorResponse(status: number, body: unknown): Response {
-  return {
-    ok: false,
-    status,
-    body: null,
-    text: async () => JSON.stringify(body)
-  } as unknown as Response
-}
-
 describe("streaming translation", () => {
-  const originalFetch = global.fetch
-  let tokens: string[]
-  let completed: string | null
-  let errors: Error[]
-  let callbacks: StreamCallbacks
-
-  beforeEach(() => {
-    tokens = []
-    completed = null
-    errors = []
-    callbacks = {
-      onToken: (token: string) => {
-        tokens.push(token)
-      },
-      onComplete: (fullText: string) => {
-        completed = fullText
-      },
-      onError: (error: Error) => {
-        errors.push(error)
-      }
-    }
-  })
-
-  afterEach(() => {
-    global.fetch = originalFetch
-  })
-
-  test("streams OpenAI SSE tokens and completes", async () => {
-    const fetchMock = jest.fn(async () =>
-      sseResponse(['data: {"id":"1","choices":[{"delta":{"content":"你好"},"index":0}]}\n\n', 'data: {"id":"1","choices":[{"delta":{"content":"世界"},"index":0}]}\n\n', "data: [DONE]\n\n"])
-    )
-    global.fetch = fetchMock as typeof fetch
-
-    await translateWithOpenAICompatibleStream(
-      {
-        text: "hello world",
-        direction: resolveLanguageDirection("hello world", "auto", "zh"),
-        settings: { ...DEFAULT_SETTINGS, openaiApiKey: "token", openaiBaseUrl: "https://example.com/v1", openaiModel: "model-a" }
-      },
-      "OpenAI",
-      callbacks
-    )
-
-    expect(tokens).toEqual(["你好", "世界"])
-    expect(completed).toBe("你好世界")
-    expect(errors).toHaveLength(0)
-
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
-    expect(url).toBe("https://example.com/v1/chat/completions")
-    const body = JSON.parse(init.body as string)
-    expect(body.stream).toBe(true)
-    expect(body.model).toBe("model-a")
-  })
-
-  test("streams Claude SSE tokens and completes", async () => {
-    const fetchMock = jest.fn(async () =>
-      sseResponse([
-        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"你好"}}\n\n',
-        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"世界"}}\n\n',
-        'event: message_stop\ndata: {"type":"message_stop"}\n\n'
-      ])
-    )
-    global.fetch = fetchMock as typeof fetch
-
-    await translateWithClaudeStream(
-      {
-        text: "hello world",
-        direction: resolveLanguageDirection("hello world", "auto", "zh"),
-        settings: { ...DEFAULT_SETTINGS, openaiApiKey: "token", openaiBaseUrl: "https://api.anthropic.com/v1", openaiModel: "claude-test" }
-      },
-      callbacks
-    )
-
-    expect(tokens).toEqual(["你好", "世界"])
-    expect(completed).toBe("你好世界")
-    expect(errors).toHaveLength(0)
-
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
-    expect(url).toBe("https://api.anthropic.com/v1/messages")
-    const body = JSON.parse(init.body as string)
-    expect(body.stream).toBe(true)
-  })
-
-  test("reports error when fetch fails with non-ok status", async () => {
-    const fetchMock = jest.fn(async () => sseErrorResponse(401, { error: "invalid key" }))
-    global.fetch = fetchMock as typeof fetch
-
-    await translateWithOpenAICompatibleStream(
-      {
-        text: "hello",
-        direction: resolveLanguageDirection("hello", "auto", "zh"),
-        settings: { ...DEFAULT_SETTINGS, openaiApiKey: "bad", openaiBaseUrl: "https://example.com/v1", openaiModel: "model" }
-      },
-      "OpenAI",
-      callbacks
-    )
-
-    expect(errors).toHaveLength(1)
-    expect(errors[0].message).toContain("401")
-    expect(completed).toBeNull()
-  })
-
-  test("handles empty SSE stream gracefully", async () => {
-    const fetchMock = jest.fn(async () => sseResponse(["data: [DONE]\n\n"]))
-    global.fetch = fetchMock as typeof fetch
-
-    await translateWithOpenAICompatibleStream(
-      {
-        text: "hello",
-        direction: resolveLanguageDirection("hello", "auto", "zh"),
-        settings: { ...DEFAULT_SETTINGS, openaiApiKey: "token", openaiBaseUrl: "https://example.com/v1", openaiModel: "model" }
-      },
-      "OpenAI",
-      callbacks
-    )
-
-    expect(errors).toHaveLength(1)
-    expect(errors[0].message).toContain("empty translation")
-  })
-
-  test("handles per-chunk timeout in SSE stream", async () => {
-    const fetchMock = jest.fn(async () => {
-      const stream = new ReadableStream({
-        start(controller) {
-          controller.enqueue(new TextEncoder().encode('data: {"id":"1","choices":[{"delta":{"content":"hello"},"index":0}]}\n\n'))
-        }
-      })
-      return { ok: true, status: 200, body: stream } as unknown as Response
-    })
-    global.fetch = fetchMock as typeof fetch
-
-    await translateWithOpenAICompatibleStream(
-      {
-        text: "hello",
-        direction: resolveLanguageDirection("hello", "auto", "zh"),
-        settings: { ...DEFAULT_SETTINGS, openaiApiKey: "token", openaiBaseUrl: "https://example.com/v1", openaiModel: "model", requestTimeoutMs: 50 }
-      },
-      "OpenAI",
-      callbacks
-    )
-
-    expect(errors).toHaveLength(1)
-    expect(errors[0].message).toContain("timed out")
-  })
-})
-
-describe("streaming regressions", () => {
   const originalFetch = global.fetch
   const request = {
     text: "hello",
     direction: resolveLanguageDirection("hello", "auto", "zh"),
-    settings: { ...DEFAULT_SETTINGS, openaiApiKey: "test", requestTimeoutMs: 50 }
+    settings: { ...DEFAULT_SETTINGS, openaiBaseUrl: "https://example.com/v1", openaiModel: "model-a", openaiApiKey: "test", requestTimeoutMs: 50 }
   }
   const providers = [
     {
       name: "OpenAI",
-      run: (callbacks: StreamCallbacks) => translateWithOpenAICompatibleStream(request, "OpenAI", callbacks),
-      token: (text: string) => `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`
+      provider: "openai" as const,
+      token: (text: string) => `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`,
+      done: "data: [DONE]\n\n"
     },
     {
       name: "Claude",
-      run: (callbacks: StreamCallbacks) => translateWithClaudeStream(request, callbacks),
-      token: (text: string) => `data: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text } })}\n\n`
+      provider: "claude" as const,
+      token: (text: string) => `data: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text } })}\n\n`,
+      done: 'event: message_stop\ndata: {"type":"message_stop"}\n\n'
     }
   ]
 
@@ -695,26 +373,55 @@ describe("streaming regressions", () => {
     jest.useRealTimers()
   })
 
-  test.each(providers)("$name awaits token and completion callbacks in order", async ({ run, token }) => {
-    global.fetch = jest.fn(async () => sseResponse([token("A") + token("B")]))
-    const events: string[] = []
-    const onError = jest.fn()
-    await run({
-      onToken: async value => {
-        await new Promise(resolve => setTimeout(resolve, 5))
-        events.push(value)
-      },
-      onComplete: async value => {
-        await new Promise(resolve => setTimeout(resolve, 5))
-        events.push(`done:${value}`)
-      },
-      onError
+  test.each(providers)("$name streams cumulative text and completes", async ({ provider, token, done }) => {
+    const fetchMock = jest.fn(async () => sseResponse([token("你好"), token("世界"), done]))
+    global.fetch = fetchMock as typeof fetch
+    const parts: string[] = []
+    const result = await translateText(provider, request, async text => {
+      parts.push(text)
     })
-    expect(events).toEqual(["A", "B", "done:AB"])
-    expect(onError).not.toHaveBeenCalled()
+
+    expect(parts).toEqual(["你好", "你好世界"])
+    expect(result.translatedText).toBe("你好世界")
+    const [url, init] = firstFetchCall(fetchMock)
+    expect(url).toBe(request.settings.openaiBaseUrl + (provider === "claude" ? "/messages" : "/chat/completions"))
+    expect(JSON.parse(init.body as string)).toMatchObject({ stream: true, model: "model-a" })
   })
 
-  test.each(providers)("$name reports async callback rejection and cancels the stream", async ({ run, token }) => {
+  test("reports error when fetch fails with non-ok status", async () => {
+    global.fetch = jest.fn(async () => jsonResponse({ error: "invalid key" }, 401)) as typeof fetch
+    await expect(translateText("openai", request, jest.fn())).rejects.toThrow("401")
+  })
+
+  test("handles empty SSE stream gracefully", async () => {
+    global.fetch = jest.fn(async () => sseResponse([providers[0].done])) as typeof fetch
+    await expect(translateText("openai", request, jest.fn())).rejects.toThrow("empty translation")
+  })
+
+  test("handles per-chunk timeout in SSE stream", async () => {
+    global.fetch = jest.fn(async () => {
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(providers[0].token("hello")))
+        }
+      })
+      return new Response(stream)
+    })
+    await expect(translateText("openai", request, jest.fn())).rejects.toMatchObject({ name: "IncompleteTranslationError", partialText: "hello" })
+  })
+
+  test.each(providers)("$name awaits progress in order", async ({ provider, token, done }) => {
+    global.fetch = jest.fn(async () => sseResponse([token("A") + token("B"), done]))
+    const events: string[] = []
+    const result = await translateText(provider, request, async value => {
+      await new Promise(resolve => setTimeout(resolve, 5))
+      events.push(value)
+    })
+    events.push("done:" + result.translatedText)
+    expect(events).toEqual(["A", "AB", "done:AB"])
+  })
+
+  test.each(providers)("$name reports async callback rejection and cancels the stream", async ({ provider, token }) => {
     const cancel = jest.fn()
     const body = new ReadableStream({
       start(controller) {
@@ -722,26 +429,16 @@ describe("streaming regressions", () => {
       },
       cancel
     })
-    global.fetch = jest.fn(async () => ({ ok: true, body }) as Response)
-    const onComplete = jest.fn()
-    const onError = jest.fn(async () => {
-      await new Promise(resolve => setTimeout(resolve, 5))
-    })
-    const failure = new SyntaxError("result no longer visible")
-    await run({
-      onToken: async () => {
-        throw failure
-      },
-      onComplete,
-      onError
-    })
-    expect(onError).toHaveBeenCalledWith(failure)
-    expect(onComplete).not.toHaveBeenCalled()
+    global.fetch = jest.fn(async () => new Response(body))
+    const failure = new Error("Query no longer visible")
+    await expect(translateText(provider, request, async () => {
+      throw failure
+    })).rejects.toBe(failure)
     expect(cancel).toHaveBeenCalledTimes(1)
     expect(body.locked).toBe(false)
   })
 
-  test.each(providers)("$name times out while waiting for headers", async ({ run }) => {
+  test.each(providers)("$name times out while waiting for headers", async ({ provider }) => {
     jest.useFakeTimers()
     let signal: AbortSignal | null | undefined
     global.fetch = jest.fn((_url, init) => {
@@ -750,18 +447,14 @@ describe("streaming regressions", () => {
         signal?.addEventListener("abort", () => reject(new Error("request aborted")), { once: true })
       })
     })
-    const onError = jest.fn()
-    const onComplete = jest.fn()
-    const pending = run({ onToken: jest.fn(), onComplete, onError })
+    const pending = expect(translateText(provider, request, jest.fn())).rejects.toThrow("timed out")
     await jest.advanceTimersByTimeAsync(50)
     expect(signal?.aborted).toBe(true)
     await pending
-    expect(onError).toHaveBeenCalledTimes(1)
-    expect(onComplete).not.toHaveBeenCalled()
     expect(jest.getTimerCount()).toBe(0)
   })
 
-  test.each(providers)("$name allows continued output beyond the header timeout", async ({ run, token }) => {
+  test.each(providers)("$name allows continued output beyond the header timeout", async ({ provider, token, done }) => {
     jest.useFakeTimers()
     let controller!: ReadableStreamDefaultController<Uint8Array>
     let signal: AbortSignal | null | undefined
@@ -772,20 +465,18 @@ describe("streaming regressions", () => {
     })
     global.fetch = jest.fn(async (_url, init) => {
       signal = init?.signal
-      return { ok: true, body } as Response
+      return new Response(body)
     })
-    const onComplete = jest.fn()
-    const onError = jest.fn()
-    const pending = run({ onToken: jest.fn(), onComplete, onError })
+    const pending = translateText(provider, request, jest.fn())
     for (const value of ["A", "B", "C"]) {
       await jest.advanceTimersByTimeAsync(30)
       controller.enqueue(new TextEncoder().encode(token(value)))
     }
+    controller.enqueue(new TextEncoder().encode(done))
     controller.close()
-    await pending
+    const result = await pending
     expect(signal?.aborted).toBe(false)
-    expect(onComplete).toHaveBeenCalledWith("ABC")
-    expect(onError).not.toHaveBeenCalled()
+    expect(result.translatedText).toBe("ABC")
     expect(jest.getTimerCount()).toBe(0)
   })
 
@@ -793,10 +484,6 @@ describe("streaming regressions", () => {
     global.fetch = jest.fn(async () =>
       sseResponse([providers[0].token("partial"), `data: ${JSON.stringify({ error: { message: "upstream failed" }, choices: [{ delta: {}, finish_reason: "error" }] })}${ending}`])
     )
-    const onComplete = jest.fn()
-    const onError = jest.fn()
-    await providers[0].run({ onToken: jest.fn(), onComplete, onError })
-    expect(onComplete).not.toHaveBeenCalled()
-    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: "OpenAI returned an error: upstream failed" }))
+    await expect(translateText("openai", request, jest.fn())).rejects.toMatchObject({ name: "IncompleteTranslationError", partialText: "partial" })
   })
 })
