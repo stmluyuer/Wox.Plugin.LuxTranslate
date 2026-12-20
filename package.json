@@ -1,6 +1,6 @@
 {
   "name": "lux-translate",
-  "version": "0.1.8",
+  "version": "1.0.0",
   "private": true,
   "license": "MIT",
   "packageManager": "pnpm@10.18.1",
@@ -10,7 +10,7 @@
   },
   "scripts": {
     "lint": "eslint src",
-    "format": "prettier --write \"src/**/*\" \"**/*.json\" README.md",
+    "format": "prettier --write \"src/**/*.ts\" \"**/*.json\" README.md",
     "build": "node scripts/build.mjs",
     "test": "jest --runInBand"
   },

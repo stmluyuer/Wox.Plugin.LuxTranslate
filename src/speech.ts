@@ -25,16 +25,13 @@ class WindowsSpeechPlayer implements SpeechPlayer {
     }
 
     await new Promise<void>((resolve, reject) => {
-      execFile(
+      const player = execFile(
         "powershell.exe",
         [
           "-NoProfile",
           "-NonInteractive",
-          "-ExecutionPolicy",
-          "Bypass",
           "-Command",
-          "Add-Type -AssemblyName System.Speech; $speaker = New-Object System.Speech.Synthesis.SpeechSynthesizer; $speaker.Speak($args[0])",
-          trimmed
+          "[Console]::InputEncoding = [Text.Encoding]::UTF8; $words = [Console]::In.ReadToEnd(); Add-Type -AssemblyName System.Speech; $speaker = New-Object System.Speech.Synthesis.SpeechSynthesizer; try { $speaker.Speak($words) } finally { $speaker.Dispose() }"
         ],
         { windowsHide: true },
         error => {
@@ -45,6 +42,9 @@ class WindowsSpeechPlayer implements SpeechPlayer {
           resolve()
         }
       )
+      // 只通过标准输入传递待朗读文字，避免正文进入 PowerShell 命令或进程参数。
+      player?.stdin?.on("error", reject)
+      player?.stdin?.end(trimmed, "utf8")
     })
   }
 }

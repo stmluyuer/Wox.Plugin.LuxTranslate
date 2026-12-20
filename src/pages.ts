@@ -1,0 +1,226 @@
+import type { Context, Result } from "@wox-launcher/wox-plugin"
+import type { Settings, Catalog } from "./catalog"
+import { translationSources } from "./catalog"
+import { UI, brief, row, textField } from "./ui"
+import { type RequestInput } from "./commands"
+import { Notebook, sourceOf, targetOf, site, complete } from "./notebook"
+import { Desk } from "./desk"
+import { glossaryPage } from "./glossary"
+
+export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s: Settings, desk: Desk, input: RequestInput) {
+  const { say: t } = ui
+  const { page, text } = input
+  const go = (title: string, route: string, sub = ui.trigger + " " + route, preview = "") => row(title, sub, preview, [ui.link(title, route, true)])
+  const home = () => go(t("返回翻译", "Back to translation"), "")
+  const fresh = async (ctx: Context) => ui.api.RefreshQuery(ctx, { PreserveSelectedIndex: true })
+  const entries = b.recent.filter(d => d.editions[d.active])
+  const missing = () => [row(t("没有可用的结果", "No result available"), t("可在设置中保留最近两次，或启用历史", "Enable recent translations or history in settings")), home()]
+  if (page === "literal") {
+    return [go(t("按原文翻译，不当作命令", "Translate literally, not as a command"), "/text " + text, brief(text), text), go(t("查看可用指令", "Show commands"), "/help")]
+  }
+  if (page === "attach") return desk.attachment(text)
+  if (page === "terms") return glossaryPage(ui, b, text)
+  if (page === "entry" || page === "sections" || page === "last") {
+    const [id, offset] = text.split(/\s+/)
+    const doc = page === "last" ? entries[0] || b.archive[0] : b.find(id)
+    if (!doc || !doc.editions[doc.active]) return missing()
+    const active = doc.editions[doc.active]
+    if (page === "sections" && complete(active)) {
+      const list: Result[] = []
+      // Wox 每一行都包含自己的操作表单；长文只构造当前一页，避免重复序列化大量原文。
+      const pageSize = 20
+      const indices = active.units.map((u, i) => (u.source.trim() ? i : -1)).filter(i => i >= 0)
+      const start = Math.min(Math.floor((indices.length - 1) / pageSize) * pageSize, Math.max(0, Math.floor(Number(offset) || 0)))
+      indices.slice(start, start + pageSize).forEach((i, j) => {
+        const u = active.units[i]
+        list.push(u.fixed ? row(u.source, t("原样保留", "Kept as written"), u.source, [ui.copy(u.source, t("复制", "Copy"), true)], 10000 - j) : desk.result(doc, active, i, 10000 - j))
+      })
+      if (start + pageSize < indices.length) list.push(go(t("下一页", "Next page"), "/sections " + doc.id + " " + (start + pageSize)))
+      if (start > 0) list.push(go(t("上一页", "Previous page"), "/sections " + doc.id + " " + Math.max(0, start - pageSize)))
+      const full = go(t("返回全文", "Full text"), "/entry " + doc.id)
+      return [...list, { ...full, Score: 1 }]
+    }
+    return [
+      desk.result(doc, active, undefined, 1000),
+      ...doc.editions
+        .filter(e => e !== active)
+        .reverse()
+        .map((e, i) => desk.result(doc, e, undefined, 980 - i))
+    ]
+  }
+  if (page === "history" || page === "recent") {
+    const filter = text.toLowerCase()
+    const list: Result[] = []
+    const docs = page === "recent" ? entries : b.archive
+    for (const d of docs) {
+      const e = d.editions[d.active]
+      const raw = sourceOf(e)
+      const value = targetOf(e)
+      if (![raw, value, e.providerName].join("\n").toLowerCase().includes(filter)) continue
+      const route = "/entry " + d.id
+      list.push(
+        row(
+          complete(e) ? value : t("未完成 · ", "Incomplete · ") + raw,
+          new Date(d.time).toLocaleString() + " · " + brief(raw),
+          value + "\n\n" + raw,
+          [ui.link(t("打开版本和操作", "Open translation"), route, true), ...(complete(e) ? [ui.copy(value)] : []), ui.copy(raw, t("复制原文", "Copy source"))],
+          2000 - list.length
+        )
+      )
+    }
+    if (page === "history") {
+      // 兼容访问旧版记录；不自动迁移、不用它做前文或向任何提供方重发。
+      for (const x of await b.legacy(c)) {
+        if (![x.sourceText, x.translatedText].join("\n").toLowerCase().includes(filter)) continue
+        list.push(
+          row(
+            x.translatedText,
+            "v0.1 · " + brief(x.sourceText),
+            x.translatedText + "\n\n" + x.sourceText,
+            [ui.copy(x.translatedText, t("复制译文", "Copy"), true), ui.copy(x.sourceText, t("复制原文", "Copy original"))],
+            90
+          )
+        )
+      }
+    }
+    if (!list.length) return missing()
+    const clear = ui.action(t("清除新版记录和最近两次", "Clear v2 history and recent results"), async ctx => {
+      await b.clear(ctx)
+      await ui.go(ctx, "")
+    })
+    if (page === "history") list.push(row(t("管理新版记录", "Manage v2 history"), t("不清除旧版记录", "Legacy entries are not removed"), "", [ui.link(t("返回", "Back"), "", true), clear], 1))
+    return list
+  }
+  if (page === "access") {
+    const sources = translationSources(s)
+    const summary = sources
+      .filter(src => b.ok(src))
+      .map(site)
+      .join("\n")
+    return [
+      row(
+        t("文字发送授权", "Text sharing"),
+        t("只列授权过的服务；原图每次单独确认", "Images require a separate confirmation"),
+        summary || t("暂无", "None"),
+        [
+          ui.action(
+            t("撤回所有文字授权并结束连读", "Revoke text sharing and end reading"),
+            async ctx => {
+              await b.revoke(ctx)
+              await ui.notice(ctx, t("已撤回 · 下次发送前会询问", "Revoked. The next request will ask again."))
+              await fresh(ctx)
+            },
+            true
+          )
+        ],
+        300
+      ),
+      row(t("恢复单一默认来源", "Reset provider filter"), t("清空并列来源，不改模型配置", "Clear comparison sources, keep model settings"), "", [
+        ui.action(
+          t("恢复默认", "Reset"),
+          async ctx => {
+            await catalog.useDefault(ctx)
+            await ui.go(ctx, "")
+          },
+          true
+        )
+      ])
+    ]
+  }
+  if (page === "read" || page === "stop" || page === "start") {
+    const lane = b.reading
+    if (!lane) {
+      const next = t("选择一次翻译，Alt+J → 从这里连读", "Open a translation · Alt+J → Start continuous reading")
+      const begin = t("输入连读的第一句", "Enter the first sentence")
+      const first = row(
+        begin,
+        "tr /read …",
+        next,
+        [
+          ui.form(
+            begin,
+            [textField("line", t("第一句", "First sentence"), "", 3)],
+            async (ctx, _id, v) => {
+              if (v.line?.trim()) await ui.go(ctx, "/read /text " + v.line)
+            },
+            true
+          )
+        ],
+        300
+      )
+      return entries.length || b.archive.length ? [first, go(t("从上次结果开始", "Start from last translation"), "/last", next)] : [first, home()]
+    }
+    const end = ui.action(
+      t("结束连读，清除临时前文", "End reading and clear context"),
+      async ctx => {
+        b.reading = undefined
+        await ui.go(ctx, "")
+      },
+      true
+    )
+    const reset = ui.action(t("另起一段 · 保留本段词条", "New passage · keep temporary terms"), async ctx => {
+      lane.lines = []
+      lane.at = Date.now()
+      lane.pid = 0
+      await fresh(ctx)
+    })
+    return [
+      row(
+        t("结束连读", "End reading"),
+        lane.label + " · " + lane.from + " → " + lane.to,
+        t("最多附带原文条数：", "Source texts included: ") + lane.limit + "\n\n" + lane.lines.map(l => l.text).join("\n\n"),
+        [end, reset],
+        300
+      ),
+      ...lane.lines.map((line, i) =>
+        row(
+          line.text,
+          t("移出前文，不删除译文", "Remove from context only"),
+          line.text,
+          [
+            ui.action(
+              t("移除这条", "Remove this"),
+              async ctx => {
+                lane.lines = lane.lines.filter(l => l.id !== line.id)
+                await fresh(ctx)
+              },
+              true
+            )
+          ],
+          200 + i
+        )
+      ),
+      go(t("本次单独翻译", "Translate just once"), "/once "),
+      go(t("管理词表", "Glossary"), "/terms")
+    ]
+  }
+  const rows: Result[] = []
+  const help = t("直接输入正文，回车复制。Alt+J 精译、补上下文、改原文或换源。", "Type text and press Enter to copy. Alt+J for revisions, context and providers.")
+  const guide =
+    t("读外语", "Read") +
+    "    /read · /once · /bar · /ocr\n" +
+    t("精译", "Refine") +
+    "    /pro · /9 · /ja:zh\n" +
+    t("表达", "Write") +
+    "    /write · /copy · /panel\n" +
+    t("保留字面内容", "Literal input") +
+    "    /text\n\n" +
+    t(
+      "例如：tr /pro /ja:zh 手紙\n常用快捷查询：tr /bar {wox:selected_text}\nOCR 交接前缀：tr /bar /ocr\n输入 /read 管理前文，/once 独立翻译。",
+      "Try tr /pro /ja:zh 手紙\nQuick query: tr /bar {wox:selected_text}\nOCR prefix: tr /bar /ocr\n/read controls context; /once translates independently."
+    )
+  rows.push(row(t("输入文字，立即翻译", "Type to translate"), help, guide, [ui.link(t("单次翻译", "Translate once"), "/once ", true), ui.link(t("管理发送范围", "Manage sharing"), "/access")]))
+  if (b.attachment) rows.push(go(t("待补上下文 · 查看或取消", "Pending reference · Review or cancel"), "/attach"))
+  if (b.reading) rows.push(go(t("连读中 · 管理前文与结束", "Reading · Context & stop"), "/read", b.reading.label))
+  if (entries.length || b.archive.length) rows.push(go(t("上一次翻译", "Last translation"), "/last", brief(sourceOf((entries[0] || b.archive[0]).editions[(entries[0] || b.archive[0]).active]))))
+  rows.push(
+    go(t("精译 · 直接使用 35B", "Refine · 35B only"), "/pro "),
+    go(t("对外表达 · 保留承诺和语气", "Write · Preserve tone and commitments"), "/write "),
+    go(t("轻译条 · 看完即走", "Translation strip"), "/bar "),
+    go(t("最近两次 · 补上下文", "Recent · Add context"), "/recent"),
+    go(t("翻译历史", "Translation history"), "/history"),
+    go(t("作品词表", "Glossaries"), "/terms", b.book || t("未启用", "Off")),
+    go(t("来源与发送范围", "Providers & sharing"), "/access", t("Ctrl+F 选择来源 · 原图单独确认", "Ctrl+F to choose providers · Images stay separate"))
+  )
+  return rows.map((item, i) => ({ ...item, Score: 1000 - i }))
+}

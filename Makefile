@@ -59,23 +59,10 @@ lint: check-init check-dev-deps
 	$(ESLINT) $(SRC_DIR)
 
 format: check-init check-dev-deps
-	$(PRETTIER) --write "$(SRC_DIR)/**/*" "**/*.json" README.md
+	$(PRETTIER) --write "$(SRC_DIR)/**/*.ts" "**/*.json" README.md
 
-build: check-init check-dev-deps lint format
-ifeq ($(OS),Windows_NT)
-	$(POWERSHELL) "if (Test-Path '$(DIST_DIR)') { Remove-Item -Recurse -Force '$(DIST_DIR)' }"
-else
-	rm -rf $(DIST_DIR)
-endif
-	$(NCC) build $(SRC_DIR)/index.ts -o $(DIST_DIR)
-	$(BABEL) $(DIST_DIR) --out-dir $(DIST_DIR)
-ifeq ($(OS),Windows_NT)
-	$(POWERSHELL) "Copy-Item 'images' -Destination '$(DIST_DIR)' -Recurse"
-	$(POWERSHELL) "Copy-Item 'plugin.json' -Destination '$(DIST_DIR)'"
-else
-	cp -r images $(DIST_DIR)
-	cp plugin.json $(DIST_DIR)
-endif
+build: check-init check-dev-deps
+	node scripts/build.mjs
 
 test: check-init check-dev-deps
 	$(JEST)

@@ -2,134 +2,67 @@
 
 [中文](README.md) | [English](README.en.md)
 
-> 插件目前仍是测试版，尚未充分测试。遇到严重 bug 先说声抱歉，欢迎通过 [GitHub Issues](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/issues) 反馈，我会尽快修复。
+LuxTranslate 是 [Wox](https://github.com/Wox-launcher/Wox) 的轻量在线翻译插件。输入 `tr` 加正文，第一版直接给译文；有疑问再补参考、换模型或只改某一段。**本文介绍 1.0 开发版**，商店和 [Releases](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/releases/latest) 中的版本可能不同。
 
-在 [Wox](https://github.com/Wox-launcher/Wox) 中输入 `tr` 和要翻译的文字，即可使用 LuxTranslate。插件根据 Wox 的界面语言和配对语言判断翻译方向；中文界面下，默认把中文译为英文，其他语言译为中文。也可以手动指定源语言和目标语言。
+## 第一次使用
 
-[下载测试版](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/releases/latest) · [反馈问题](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/issues)
+1. 输入 `tr Bolt ×20`。首次确认接收文字的服务商，或在更多操作里改选、取消。默认用哔哩哔哩 **Index-Translate-9B**，不需要填写个人密钥，不下载模型。
+2. 有了译文，按 **Enter** 复制。若 `Bolt` 意思不清，按 **Ctrl+G** 补一句 `Ammo for crossbows.`，提交后只重译原文，不把参考当作正文。
+3. **Ctrl+J** 按当前选定范围用 **Index-Translate-35B-A3B** 再译一版，**Ctrl+Enter** 采用候选。原译保留，可撤回。不改变下一次快译的来源。
+
+Windows 下 **Alt+J** 打开 Wox 更多操作。可纠正识别错字、调整方向和语气、在原句中查词、指定译名、打开固定的原译对照窗。长文可从「逐句对照 / 局部精译」选择段落；两种语言不便逐句对应时保留较大范围。中断后可只重试未完成的部分。
+
+## 常用输入
+
+| 输入 | 做什么 |
+| --- | --- |
+| `tr His name was forgotten.` | 直接翻译。`His`、`history`、`ms` 不再被当作命令 |
+| `tr /text /help` | 把斜杠开头的内容也当原文 |
+| `tr /pro /ja:zh 手紙` | 指定日译中，只调用 35B；`/9` 指定 9B |
+| `tr /write /:en 我们会在周一前给出方案。` | 指定对外表达语言。可在结果中再调语气 |
+| `tr /bar Hello`、`tr /copy Hello`、`tr /panel Hello` | 本次用轻译条、直接复制或面板。手输时前两者按回车再执行 |
+| `tr /last`、`tr /recent` | 打开上一次或最近两次结果，不重新请求 |
+| `tr /read`、`tr /once Hello` | 开始或管理连读；只翻这次，不引用也不加入前文 |
+| `tr /terms`、`tr /history` | 管理作品词表、查看或搜索已保存历史 |
+| `tr /access` | 撤回文字授权、恢复单一来源 |
+| `tr /help` | 查看操作入口与示例 |
+
+手输默认根据界面语言和配对语言互译。中文界面下中文默认译为英文，外文译为中文。阅读选区或明确的 OCR 输入默认译为界面语言。可在设置固定方向，或使用单次参数 `/en:zh`、`/:ja` 等。**Ctrl+F** 主动选择多源并列，留空使用默认来源。旧版来源选择在设置中标注，不自动恢复多路发送。
+
+## 选词、截图和轻译条
+
+- Wox 查询快捷键可绑定 `tr {wox:selected_text}`。如要看一眼即走，可在首次授权后使用静默查询 `tr /bar /text {wox:selected_text}`。轻译条与固定对照窗使用 Windows 自带组件，按需启动；轻译条不接管键盘，位置、时长可调。输入 `tr /last` 可回到面板。
+- **Screenshot OCR 独立安装**。已有 `ocr tr` 可继续用。旧版仅传普通 `tr＋文字` 时，插件无法推断它是截图；如需明确按阅读方向翻译，可把 OCR 的目标前缀设为 `tr /ocr`，或 `tr /bar /ocr` 直接显示轻译条。OCR 自身仍可能唤起 Wox。
+- 从译文选「再框一条作参考」会请求 Screenshot OCR 框选。90 秒内回到翻译面板，核对原文和参考后再提交；也能只翻新文字。取消框选后可用 `tr /attach` 取消等待，或用 `/once` 独立翻译。插件不监听剪贴板。
+- **直接交图不同于 OCR**。在 Wox 中粘贴或拖入 PNG、JPEG、WebP 图片（最大 5 MiB），选择支持图片的服务和语言，提交后发送整张图片。文字授权不等于图片授权。
+
+## 参考范围与存储
+
+默认只翻当前输入。选择「从这里连读」才会启用前文，最多附上最近两条原文；可移除其中一条、另起一段或结束连读。检测到应用变化或搁置较久时先不带前文。同一窗口切页不一定能识别，临时换任务请用 `/once`。
+
+「指定译名或称谓」可只改本次、在本段连读中沿用，或存入具名作品词表。启用后只把匹配的词条及适用条件发给支持的模型。最近两次临时保留可关闭，长期历史在新安装中默认关闭；开启后原文与译文保存在本机。重看历史不会重新翻译。旧版历史单独显示，不用作上下文。
+
+两档 [Index-Translate](https://github.com/bilibili/Index-Translate) 共用同一在线服务，可能限流或不可用。失败时不自动改发给另一家。可手动选择 Microsoft、有道、彩云、有密钥的 DeepL，或在设置表格中添加在线模型。自配模型需明确填写地址、密钥和模型名，按实际能力启用图片输入；温度、推理强度和超时按需指定。语义核对、详细解读需要支持相关任务的通用模型，只在主动提交时发送所选材料，精译本身不是独立审校。
+
+## 安装与开发
+
+插件声明最低 Wox 版本为 2.4.8；本次开发使用 Windows Wox 2.5.2。商店中可搜索 LuxTranslate。若要从本分支构建，在源码目录下执行：
+
+```bash
+pnpm install
+pnpm run build
+```
+
+输出在 `dist/`；Windows 构建用系统 .NET Framework 的 C# 编译器生成 `TranslationOverlay.exe`。`make package` 会重新构建、生成 `wox.plugin.luxtranslate.wox` 并清理构建目录。`pnpm test` 与 `pnpm run lint` 为独立命令，不随安装构建自动执行。
+
+[反馈问题](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/issues)
+
+<details>
+<summary>旧版演示与截图（0.1.x，不代表新版交互）</summary>
 
 ![输入文字与切换翻译源的操作演示](screenshots/translation-demo.gif)
 
-Wox v2.4.7 + LuxTranslate v0.1.4 的 10 秒演示：输入两句相关的英文，查看 Microsoft 的实际中文译文，再切换到有道；两次译文均来自服务的真实返回。
-
-<details>
-<summary>查看翻译结果</summary>
-
 ![两句上下文翻译的实际结果](screenshots/context-translation.png)
-
-结果预览显示中文译文、完整原文和翻译来源。
-
-</details>
-
-## 功能
-
-- 输入 `tr <text>` 翻译，按回车复制译文。
-- 用轻量识别判断中文/英文翻译方向。
-- 同时查看多个翻译源的结果；每个来源只占一行，完成或失败后原位更新，避免重复占位。
-- 逐步显示大模型返回的译文，并提示不完整的响应。
-- 缓存翻译历史；更换模型或接口后重新请求，也可用“重新翻译”跳过缓存。
-- 按需显示或隐藏预览中的原文、翻译源和语言方向。
-- 设置页按翻译源类型分组，API Key、Base URL 和模型可在表格行编辑中配置。
-
-## 0.1.7 模型参数
-
-在大模型表格中编辑具体配置，可设置温度、推理强度和超时。温度留空、推理强度选择“模型默认”时不发送对应参数，避免强制温度导致部分模型返回 HTTP 400。推理强度仅用于 OpenAI / 兼容接口，具体值须由模型支持；Claude 和 DeepSeek 请保持模型默认。`none` 表示明确关闭推理，与模型默认不同。超时以毫秒计，留空沿用全局设置；推理较慢可填写 `120000`。修改这些参数会使该配置的旧翻译缓存失效。
-
-## 翻译源
-
-可以使用免配置翻译源，也可以接入大模型：
-
-| 类型       | 翻译源                                                |
-| ---------- | ----------------------------------------------------- |
-| 免配置翻译 | Microsoft、有道、彩云                                 |
-| 大模型翻译 | OpenAI、Claude、DeepSeek、通用 OpenAI-compatible 接口 |
-
-说明：
-
-- Microsoft 使用免手动配置的接口，但该接口不是官方稳定 API，可能随时失效。
-- 有道使用公开词典/翻译接口，适合轻量查询。
-- 彩云使用网页翻译的 JWT 流程，先获取临时 JWT，再请求译文；当前实现只支持中文或英文目标语言。该流程适合轻量查询，不是供用户填写自有 API Token 的官方接口。
-- OpenAI、DeepSeek 和通用大模型使用 OpenAI-compatible chat completions 格式。
-- Claude 使用 Anthropic Messages API 格式。
-
-## 安装
-
-需要 **Wox 2.4.8 或更高版本**。在 Wox 的插件商店搜索 **LuxTranslate** 安装，也可以从 [GitHub Releases](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/releases/latest) 下载 `wox.plugin.luxtranslate.wox`，在 Wox 中打开安装。当前发布版为 [v0.1.8](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/releases/tag/v0.1.8)。
-
-从源码构建（当前版本为 0.1.8）：
-
-```bash
-git clone https://github.com/stmluyuer/Wox.Plugin.LuxTranslate.git
-cd Wox.Plugin.LuxTranslate
-pnpm install
-pnpm build
-```
-
-构建产物位于 `dist/`。安装 Make 后可运行 `make package`，生成 `wox.plugin.luxtranslate.wox`；该命令会重新构建并在打包后清理 `dist/`。
-
-## 使用
-
-### 翻译图片
-
-1. 在「大模型翻译源」中，将支持视觉的模型的「模型支持的输入」设为「文本和图片」。可用 OpenAI 兼容接口（如 Gemini）或 Claude 接口。
-2. 在 Wox 2.5.1 Beta 主窗口按 `Ctrl+V` 粘贴截图或图片文件，macOS 使用 `Cmd+V`。也可以拖入图片文件。支持不超过 5 MiB 的 PNG、JPEG、WebP 图片。
-3. 选中图片翻译结果，选择模型和目标语言。提交后图片才发送给选中的模型。完成后可预览和复制译文。
-
-用 ScreenshotOCR 的「识别并翻译」也可以把识别出的原文送到 LuxTranslate，使用已有的文字翻译源。
-
-### 命令
-
-| 命令                | 说明                             |
-| ------------------- | -------------------------------- |
-| `tr hello`          | 使用已选来源，留空时使用默认来源 |
-| `tr 你好`           | 自动翻译为英文                   |
-| `tr ms hello`       | 强制使用 Microsoft               |
-| `tr youdao hello`   | 强制使用有道                     |
-| `tr caiyun hello`   | 强制使用彩云                     |
-| `tr openai hello`   | 强制使用 OpenAI                  |
-| `tr claude hello`   | 强制使用 Claude                  |
-| `tr deepseek hello` | 强制使用 DeepSeek                |
-| `tr custom hello`   | 强制使用通用大模型接口           |
-| `tr ms en:ja hello` | 使用 Microsoft，英文翻译为日文   |
-| `tr history`        | 查看最近翻译历史                 |
-| `tr history hello`  | 搜索翻译历史                     |
-
-### 使用小技巧
-
-在 Wox 的“快捷查询”中，把快捷键绑定到 `tr {wox:selected_text}`。之后在任意应用中选中文字，按下这个快捷键即可翻译。
-
-## 配置
-
-发布版 v0.1.4 通过翻译窗口的“筛选”（`Ctrl+F`，macOS 为 `Cmd+F`）选择多个翻译源。
-
-0.1.6 按每条模型配置选择翻译源，设置页和翻译窗口共用选择。需要 Wox 2.4.8 或更高版本，该版本已包含多选修复（[PR #4644](https://github.com/Wox-launcher/Wox/pull/4644)）。
-
-- `默认翻译源`：没有选择翻译源时，普通 `tr <text>` 查询使用的来源。
-- `翻译源（多选）`：设置页和翻译窗口的“筛选”（`Ctrl+F`，macOS 为 `Cmd+F`）共用选择。大模型显示配置名称和模型，可同时选择同一供应商的多条配置；留空时使用默认翻译源。升级会把原来的供应商选择映射到之前使用的第一条配置，不自动启用其他模型。
-- `免配置翻译源`：管理 Microsoft、有道、彩云等无需手动 API Key 的翻译源。
-- `大模型翻译源`：每一行都是独立的 OpenAI、Claude、DeepSeek 或通用大模型配置。分别填写名称、API Key、Base URL 和模型，可添加同一供应商的多个模型。每行使用自己的凭据，空字段会提示补全；编辑名称或模型会保留该行的选择，复制行会生成独立配置。
-- `历史记录条数`：默认保留 10 条翻译历史。
-- `显示原文和服务详情`：控制预览中是否展示原文、provider 和语言方向。
-
-每个选中的来源都保留自己的结果行，显示翻译中、译文、配置缺失或请求失败；普通翻译与大模型流式输出混用时不会丢失结果。
-
-结果菜单支持“重新翻译”和切换到具体配置，都会保留原文及语言方向；“重新翻译”继续使用该行对应的模型。`tr openai`、`tr deepseek` 等供应商命令会查询该类的所有配置。选中文本入口将整段原文作为文字处理，保留换行和缩进；选中 `history` 等单词也会正常翻译。
-
-## 开发
-
-```bash
-pnpm install
-pnpm test
-pnpm build
-```
-
-常用脚本：
-
-- `pnpm test`：运行 Jest 测试。
-- `pnpm build`：运行 lint、format、打包到 `dist/`。
-- `pnpm run lint`：运行 ESLint。
-
-## 截图
 
 ![插件基础设置](screenshots/settings-basic.jpg)
 
@@ -138,6 +71,8 @@ pnpm build
 ![大模型配置编辑](screenshots/settings-llm-edit.jpg)
 
 ![快捷查询小技巧](screenshots/quick-query-tip.jpg)
+
+</details>
 
 ## AI 协作声明
 

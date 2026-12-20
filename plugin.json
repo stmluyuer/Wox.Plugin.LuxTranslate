@@ -4,37 +4,28 @@
   "Name": "i18n:plugin_name",
   "Description": "i18n:plugin_description",
   "Author": "stmluyuer",
-  "Version": "0.1.8",
+  "Version": "1.0.0",
   "MinWoxVersion": "2.4.8",
   "Runtime": "nodejs",
   "Website": "https://github.com/stmluyuer/Wox.Plugin.LuxTranslate",
   "I18n": {
     "en_US": {
       "plugin_name": "LuxTranslate",
-      "plugin_description": "Beta: translate text in Wox with no-setup providers and large language models. Not fully tested; please report serious bugs and I will fix them ASAP.",
+      "plugin_description": "Translate in Wox with Bilibili Index-Translate or another online provider. Start with 9B, then refine a passage with 35B when needed.",
       "language_probe": "en",
-      "settings_group_no_setup": "No-setup translation",
-      "settings_group_llm": "Large language models",
-      "settings_group_display": "Display and history",
+      "settings_group_no_setup": "Online translation",
+      "settings_group_llm": "Custom online models",
+      "settings_group_display": "Results and history",
       "settings_group_advanced": "Advanced",
-      "settings_provider": "Default provider",
-      "settings_provider_tip": "Used by normal queries such as tr hello when no providers are selected",
-      "settings_visible_providers": "Translation providers (multiple)",
-      "settings_visible_providers_tip": "Choose individual model configurations. Shared with Filters in the translation window. Each row uses its own credentials, endpoint and model. Leave empty to use the default source.",
-      "settings_no_setup_provider_table": "No-setup providers",
-      "settings_no_setup_provider_table_tip": "Providers that do not need manual API keys. Select them above or use Filters in the translation window.",
-      "settings_llm_provider_table": "Large language model providers",
+      "settings_provider": "Default source",
+      "settings_provider_tip": "Used when the provider filter is empty. In version 2, the initial default is Bilibili 9B. Previous selections are marked but not enabled.",
+      "settings_visible_providers": "Provider filter",
+      "settings_visible_providers_tip": "Leave empty to use the default. This selection is shared with Filters in Wox. Selecting multiple providers sends text to each one.",
+      "settings_llm_provider_table": "Online API configurations",
       "settings_llm_provider_table_tip": "Each row is an independently selectable model. Add multiple rows for the same provider with different names or models; each needs its own API key, Base URL and model. Temperature and reasoning default to omitted. Effort values depend on model support; Claude/DeepSeek must use Model default. For slow reasoning, set a longer per-model timeout (e.g. 120000 ms).",
       "table_name": "Name",
       "table_provider": "Provider",
       "table_note": "Note",
-      "table_note_microsoft": "No setup",
-      "table_note_youdao": "No setup dictionary/translation endpoint",
-      "table_note_caiyun": "No setup web translator flow",
-      "table_note_openai": "Needs OpenAI-compatible API key",
-      "table_note_claude": "Needs Anthropic API key",
-      "table_note_deepseek": "Needs DeepSeek API key",
-      "table_note_custom_llm": "Custom OpenAI-compatible endpoint",
       "table_api_key": "API key",
       "table_base_url": "Base URL",
       "table_model": "Model",
@@ -53,31 +44,12 @@
       "settings_pair_language": "Pair language",
       "settings_pair_language_tip": "When translating text in Wox's selected language, use this as the target. Auto chooses English for Chinese UI and Chinese for other UI languages. Only effective when Target language is Auto.",
       "settings_timeout": "Request timeout",
-      "settings_history_limit": "History limit",
-      "settings_history_limit_tip": "Maximum number of translation history entries to keep",
+      "settings_history_limit": "Saved history (0 to disable)",
+      "settings_history_limit_tip": "Save up to this many translation tasks locally, including source text and translations. Off by default for new installations.",
       "settings_show_preview_details": "Show source and provider details",
       "settings_show_preview_details_tip": "Show Source and Details sections in the result preview",
       "settings_enable_speech_playback": "Show speech playback buttons",
       "settings_enable_speech_playback_tip": "Add manual playback buttons to translation results. Speech never plays automatically.",
-      "help_title": "Translate text",
-      "help_subtitle": "Type tr hello, tr openai hello, tr claude hello, tr deepseek hello, or tr custom hello",
-      "help_preview_command": "Command",
-      "help_preview_description": "Description",
-      "help_default_provider": "`tr hello` uses the selected providers, or the default provider when none are selected.",
-      "help_microsoft": "`tr ms hello` uses Microsoft.",
-      "help_youdao": "`tr youdao hello` uses Youdao.",
-      "help_caiyun": "`tr caiyun hello` uses Caiyun when available.",
-      "help_openai": "`tr openai hello` uses OpenAI.",
-      "help_claude": "`tr claude hello` uses Claude.",
-      "help_deepseek": "`tr deepseek hello` uses DeepSeek.",
-      "help_custom_llm": "`tr custom hello` uses your custom OpenAI-compatible model endpoint.",
-      "help_history": "`tr history` shows recent translations.",
-      "help_history_search": "`tr history hello` searches translation history.",
-      "help_lang_target": "`tr zh hello` translates to Chinese (auto-detect source).",
-      "help_lang_source_target": "`tr en:zh hello` translates English to Chinese (explicit source/target).",
-      "help_lang_colon_target": "`tr :zh hello` translates to Chinese (explicit target, same as `tr zh hello`).",
-      "help_provider_lang": "`tr ms zh hello` uses Microsoft, target Chinese.",
-      "help_provider_source_target": "`tr ms en:zh hello` uses Microsoft, English → Chinese.",
       "action_copy_translation": "Copy translation",
       "action_copy_source": "Copy source text",
       "action_play_translation": "Play translation",
@@ -116,42 +88,46 @@
       "image_choose_model": "Vision model",
       "image_choose_language": "Target language",
       "image_no_model_title": "No vision model available",
-      "image_no_model_subtitle": "Configure a model and enable image input in LuxTranslate settings",
+      "image_no_model_subtitle": "Choose a model with image input enabled in LuxTranslate settings",
       "translation_failed_title": "Translation failed",
       "translation_incomplete_title": "Translation incomplete",
       "refinement_provider_title": "Translation providers",
-      "help_provider_selection": "Use Filters or Ctrl+F (Cmd+F on macOS) to select providers",
       "selected_providers": "Selected providers",
       "action_use_default_provider": "Use default provider",
       "configuration_required_title": "Configuration required",
-      "configuration_removed_title": "Model configuration is missing; choose a source in Settings"
+      "configuration_removed_title": "Model configuration is missing; choose a source in Settings",
+      "settings_online_note": "Bilibili Index-Translate: 9B for everyday use, 35B for refinement. Both are online services; no model download or API key required.",
+      "settings_quick_display": "Default action",
+      "settings_quick_display_tip": "Applies to ordinary tr queries. Override for one query with tr /panel, tr /bar or tr /copy. An OCR tool can use tr /ocr as its prefix.",
+      "settings_quick_display_note": "For typed text, press Enter to show the strip or copy. Use /panel, /bar or /copy for one query. OCR prefix: tr /ocr.",
+      "settings_display_panel": "Result panel",
+      "settings_display_bar": "Translation strip",
+      "settings_display_copy": "Copy translation",
+      "settings_bar_position": "Strip position",
+      "settings_bar_cursor": "Near pointer",
+      "settings_bar_top": "Top",
+      "settings_bar_bottom": "Bottom",
+      "settings_bar_duration": "Strip duration (0 to pin)",
+      "settings_remember_recent": "Keep the last two results in memory",
+      "settings_remember_recent_tip": "Reopen recent results without a new request. This does not enable reading context or save history to disk."
     },
     "zh_CN": {
       "plugin_name": "LuxTranslate",
-      "plugin_description": "测试版：在 Wox 中使用免配置翻译源和大模型翻译文本。尚未充分测试；如有严重 bug 我先道歉，欢迎反馈，我会尽快修复。",
+      "plugin_description": "在 Wox 中使用哔哩哔哩 Index-Translate 或其他在线服务翻译。日常用 9B 快译，需要时选一段交给 35B 精译。",
       "language_probe": "zh",
-      "settings_group_no_setup": "免配置翻译",
-      "settings_group_llm": "大模型翻译",
-      "settings_group_display": "显示与历史",
+      "settings_group_no_setup": "在线翻译",
+      "settings_group_llm": "自配在线模型",
+      "settings_group_display": "结果与历史",
       "settings_group_advanced": "高级设置",
       "settings_provider": "默认翻译源",
-      "settings_provider_tip": "未选择翻译源时，普通查询（如 tr hello）使用此来源",
-      "settings_visible_providers": "翻译源（多选）",
-      "settings_visible_providers_tip": "按具体模型配置多选，与翻译窗口的筛选共用选择。每条配置使用自己的凭据、地址和模型；留空使用默认翻译源。",
-      "settings_no_setup_provider_table": "免配置翻译源",
-      "settings_no_setup_provider_table_tip": "不需要手动填写 API Key 的翻译源。可在上方多选框或翻译窗口的“筛选”中选择。",
-      "settings_llm_provider_table": "大模型翻译源",
+      "settings_provider_tip": "筛选留空时使用。1.0 首次默认使用哔哩哔哩 9B，旧版选择仅作标记，不会自动启用。",
+      "settings_visible_providers": "翻译源筛选",
+      "settings_visible_providers_tip": "留空使用默认翻译源。这里与 Wox 翻译窗口的“筛选”共用选择；多选时，原文会分别发送给每个选中的来源。",
+      "settings_llm_provider_table": "在线 API 配置",
       "settings_llm_provider_table_tip": "每一行都是独立可选的模型。可为同一供应商添加多行，用名称和模型区分；每行分别填写 API Key、Base URL 和模型。温度留空、推理强度选模型默认时不发送参数；强度须由模型支持，Claude/DeepSeek 请选模型默认。推理较慢时可单独设置较长超时，如 120000 毫秒。",
       "table_name": "名称",
       "table_provider": "翻译源",
       "table_note": "备注",
-      "table_note_microsoft": "免配置",
-      "table_note_youdao": "免配置词典/翻译接口",
-      "table_note_caiyun": "免配置网页翻译流程",
-      "table_note_openai": "需要 OpenAI 兼容 API Key",
-      "table_note_claude": "需要 Anthropic API Key",
-      "table_note_deepseek": "需要 DeepSeek API Key",
-      "table_note_custom_llm": "自定义 OpenAI 兼容接口",
       "table_api_key": "API Key",
       "table_base_url": "Base URL",
       "table_model": "模型",
@@ -170,31 +146,12 @@
       "settings_pair_language": "配对语言",
       "settings_pair_language_tip": "当原文为 Wox 选择的界面语言时，翻译为此语言。自动会在中文界面下选择英文，在其他界面下选择中文。仅在目标语言为自动时生效。",
       "settings_timeout": "请求超时",
-      "settings_history_limit": "历史记录条数",
-      "settings_history_limit_tip": "最多保留多少条翻译历史记录",
+      "settings_history_limit": "保存历史条数（0 为关闭）",
+      "settings_history_limit_tip": "最多在本机保存多少次翻译任务，包括原文和译文。新安装默认关闭。",
       "settings_show_preview_details": "显示原文和服务详情",
       "settings_show_preview_details_tip": "在结果预览中显示 Source 和 Details 区块",
       "settings_enable_speech_playback": "显示语音播放按钮",
       "settings_enable_speech_playback_tip": "为翻译结果添加手动播放按钮。语音不会自动播放。",
-      "help_title": "翻译文本",
-      "help_subtitle": "输入 tr hello、tr openai hello、tr claude hello、tr deepseek hello 或 tr custom hello",
-      "help_preview_command": "命令",
-      "help_preview_description": "说明",
-      "help_default_provider": "`tr hello` 使用已选翻译源；未选择时使用默认翻译源。",
-      "help_microsoft": "`tr ms hello` 使用 Microsoft。",
-      "help_youdao": "`tr youdao hello` 使用有道。",
-      "help_caiyun": "`tr caiyun hello` 在可用时使用彩云。",
-      "help_openai": "`tr openai hello` 使用 OpenAI。",
-      "help_claude": "`tr claude hello` 使用 Claude。",
-      "help_deepseek": "`tr deepseek hello` 使用 DeepSeek。",
-      "help_custom_llm": "`tr custom hello` 使用自定义 OpenAI 兼容大模型接口。",
-      "help_history": "`tr history` 显示最近翻译历史。",
-      "help_history_search": "`tr history hello` 搜索翻译历史。",
-      "help_lang_target": "`tr zh hello` 翻译为中文（自动检测源语言）。",
-      "help_lang_source_target": "`tr en:zh hello` 英文 → 中文（显式指定源/目标语言）。",
-      "help_lang_colon_target": "`tr :zh hello` 翻译为中文（显式指定目标语言）。",
-      "help_provider_lang": "`tr ms zh hello` 使用 Microsoft，目标中文。",
-      "help_provider_source_target": "`tr ms en:zh hello` 使用 Microsoft，英文 → 中文。",
       "action_copy_translation": "复制译文",
       "action_copy_source": "复制原文",
       "action_play_translation": "播放译文",
@@ -233,15 +190,28 @@
       "image_choose_model": "视觉模型",
       "image_choose_language": "目标语言",
       "image_no_model_title": "没有可用的视觉模型",
-      "image_no_model_subtitle": "在 LuxTranslate 设置中填写模型配置并启用图片输入",
+      "image_no_model_subtitle": "请在 LuxTranslate 设置中选择支持图片输入的模型",
       "translation_failed_title": "翻译失败",
       "translation_incomplete_title": "译文不完整",
       "refinement_provider_title": "翻译源",
-      "help_provider_selection": "点击“筛选”或按 Ctrl+F（macOS 为 Cmd+F）选择多个翻译源",
       "selected_providers": "已选翻译源",
       "action_use_default_provider": "使用默认翻译源",
       "configuration_required_title": "需要配置",
-      "configuration_removed_title": "模型配置已不存在，请在设置中重新选择翻译源"
+      "configuration_removed_title": "模型配置已不存在，请在设置中重新选择翻译源",
+      "settings_online_note": "哔哩哔哩 Index-Translate：日常用 9B，精译用 35B。两款模型都在线运行，无需下载或填写 API Key。",
+      "settings_quick_display": "常用动作",
+      "settings_quick_display_tip": "用于普通 tr 查询。单次可用 tr /panel、tr /bar 或 tr /copy 覆盖。OCR 工具可使用 tr /ocr 作为前缀。",
+      "settings_quick_display_note": "手输时，轻译条和复制需回车确认。单次可用 /panel、/bar、/copy 指定动作。OCR 联动前缀：tr /ocr。",
+      "settings_display_panel": "结果面板",
+      "settings_display_bar": "轻译条",
+      "settings_display_copy": "复制译文",
+      "settings_bar_position": "轻译条位置",
+      "settings_bar_cursor": "鼠标附近",
+      "settings_bar_top": "屏幕上方",
+      "settings_bar_bottom": "屏幕下方",
+      "settings_bar_duration": "轻译条停留时间（0 为固定）",
+      "settings_remember_recent": "在内存中暂留最近两条结果",
+      "settings_remember_recent_tip": "回看已有结果无需再次请求。不自动带入前文，也不启用长期历史。"
     }
   },
   "Entry": "index.js",
@@ -252,23 +222,36 @@
       "Name": "querySelection"
     },
     {
-      "Name": "debounce",
+      "Name": "queryEnv",
       "Params": {
-        "IntervalMs": 300
+        "requireActiveWindowPid": true
       }
     }
   ],
   "SettingDefinitions": [
     {
-      "Type": "dynamic",
+      "Type": "head",
       "Value": {
-        "Key": "default_provider"
+        "Content": "i18n:settings_group_no_setup",
+        "Style": {}
+      }
+    },
+    {
+      "Type": "label",
+      "Value": {
+        "Content": "i18n:settings_online_note"
       }
     },
     {
       "Type": "dynamic",
       "Value": {
-        "Key": "visible_providers"
+        "Key": "v2_default_provider"
+      }
+    },
+    {
+      "Type": "dynamic",
+      "Value": {
+        "Key": "v2_visible_providers"
       }
     },
     {
@@ -436,56 +419,145 @@
     {
       "Type": "head",
       "Value": {
-        "Content": "i18n:settings_group_no_setup",
+        "Content": "i18n:settings_group_display",
         "Style": {}
       }
     },
     {
-      "Type": "table",
+      "Type": "select",
       "Value": {
-        "Key": "no_setup_provider_table",
-        "Title": "i18n:settings_no_setup_provider_table",
-        "Tooltip": "i18n:settings_no_setup_provider_table_tip",
-        "DefaultValue": "[{\"name\":\"Microsoft\",\"provider\":\"microsoft\",\"note\":\"No setup\"},{\"name\":\"Youdao\",\"provider\":\"youdao\",\"note\":\"No setup dictionary/translation endpoint\"},{\"name\":\"Caiyun\",\"provider\":\"caiyun\",\"note\":\"No setup web translator flow\"}]",
-        "SortColumnKey": "name",
-        "SortOrder": "asc",
-        "MaxHeight": 260,
-        "Columns": [
+        "Key": "quick_display",
+        "Label": "i18n:settings_quick_display",
+        "DefaultValue": "panel",
+        "Options": [
           {
-            "Key": "name",
-            "Label": "i18n:table_name",
-            "Type": "text",
-            "Width": 150
+            "Label": "i18n:settings_display_panel",
+            "Value": "panel"
           },
           {
-            "Key": "provider",
-            "Label": "i18n:table_provider",
-            "Type": "select",
-            "Width": 180,
-            "SelectOptions": [
-              {
-                "Label": "i18n:provider_microsoft",
-                "Value": "microsoft"
-              },
-              {
-                "Label": "i18n:provider_youdao",
-                "Value": "youdao"
-              },
-              {
-                "Label": "i18n:provider_caiyun",
-                "Value": "caiyun"
-              }
-            ]
+            "Label": "i18n:settings_display_bar",
+            "Value": "bar"
           },
           {
-            "Key": "note",
-            "Label": "i18n:table_note",
-            "Type": "text",
-            "Width": 300
+            "Label": "i18n:settings_display_copy",
+            "Value": "copy"
           }
         ],
         "Style": {
-          "Width": 720
+          "Width": 320
+        },
+        "Tooltip": "i18n:settings_quick_display_tip"
+      }
+    },
+    {
+      "Type": "label",
+      "Value": {
+        "Content": "i18n:settings_quick_display_note"
+      }
+    },
+    {
+      "Type": "select",
+      "Value": {
+        "Key": "bar_position",
+        "Label": "i18n:settings_bar_position",
+        "DefaultValue": "cursor",
+        "Options": [
+          {
+            "Label": "i18n:settings_bar_cursor",
+            "Value": "cursor"
+          },
+          {
+            "Label": "i18n:settings_bar_top",
+            "Value": "top"
+          },
+          {
+            "Label": "i18n:settings_bar_bottom",
+            "Value": "bottom"
+          }
+        ],
+        "Style": {
+          "Width": 320
+        }
+      }
+    },
+    {
+      "Type": "textbox",
+      "Value": {
+        "Key": "bar_duration_ms",
+        "Label": "i18n:settings_bar_duration",
+        "DefaultValue": "5000",
+        "Suffix": "ms",
+        "MaxLines": 1,
+        "Validators": [
+          {
+            "Type": "is_number",
+            "Value": {
+              "IsInteger": true,
+              "IsFloat": false
+            }
+          }
+        ],
+        "Style": {
+          "Width": 220
+        }
+      }
+    },
+    {
+      "Type": "checkbox",
+      "Value": {
+        "Key": "show_preview_details",
+        "Label": "i18n:settings_show_preview_details",
+        "Tooltip": "i18n:settings_show_preview_details_tip",
+        "DefaultValue": "true",
+        "Style": {
+          "Width": 320
+        }
+      }
+    },
+    {
+      "Type": "checkbox",
+      "Value": {
+        "Key": "enable_speech_playback",
+        "Label": "i18n:settings_enable_speech_playback",
+        "Tooltip": "i18n:settings_enable_speech_playback_tip",
+        "DefaultValue": "false",
+        "Style": {
+          "Width": 320
+        }
+      }
+    },
+    {
+      "Type": "checkbox",
+      "Value": {
+        "Key": "remember_recent",
+        "Label": "i18n:settings_remember_recent",
+        "Tooltip": "i18n:settings_remember_recent_tip",
+        "DefaultValue": "true",
+        "Style": {
+          "Width": 360
+        }
+      }
+    },
+    {
+      "Type": "textbox",
+      "Value": {
+        "Key": "history_limit",
+        "Label": "i18n:settings_history_limit",
+        "Tooltip": "i18n:settings_history_limit_tip",
+        "DefaultValue": "0",
+        "Suffix": "items",
+        "MaxLines": 1,
+        "Validators": [
+          {
+            "Type": "is_number",
+            "Value": {
+              "IsInteger": true,
+              "IsFloat": false
+            }
+          }
+        ],
+        "Style": {
+          "Width": 220
         }
       }
     },
@@ -645,66 +717,6 @@
         ],
         "Style": {
           "Width": 720
-        }
-      }
-    },
-    {
-      "Type": "newline",
-      "Value": {
-        "Style": {}
-      }
-    },
-    {
-      "Type": "head",
-      "Value": {
-        "Content": "i18n:settings_group_display",
-        "Style": {}
-      }
-    },
-    {
-      "Type": "checkbox",
-      "Value": {
-        "Key": "show_preview_details",
-        "Label": "i18n:settings_show_preview_details",
-        "Tooltip": "i18n:settings_show_preview_details_tip",
-        "DefaultValue": "true",
-        "Style": {
-          "Width": 320
-        }
-      }
-    },
-    {
-      "Type": "checkbox",
-      "Value": {
-        "Key": "enable_speech_playback",
-        "Label": "i18n:settings_enable_speech_playback",
-        "Tooltip": "i18n:settings_enable_speech_playback_tip",
-        "DefaultValue": "false",
-        "Style": {
-          "Width": 320
-        }
-      }
-    },
-    {
-      "Type": "textbox",
-      "Value": {
-        "Key": "history_limit",
-        "Label": "i18n:settings_history_limit",
-        "Tooltip": "i18n:settings_history_limit_tip",
-        "DefaultValue": "10",
-        "Suffix": "items",
-        "MaxLines": 1,
-        "Validators": [
-          {
-            "Type": "is_number",
-            "Value": {
-              "IsInteger": true,
-              "IsFloat": false
-            }
-          }
-        ],
-        "Style": {
-          "Width": 220
         }
       }
     },

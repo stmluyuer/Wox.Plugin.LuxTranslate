@@ -2,134 +2,67 @@
 
 [English](README.en.md) | [中文](README.md)
 
-> This plugin is still in beta and has not been fully tested. Sorry in advance for serious bugs; please report them through [GitHub Issues](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/issues), and I will fix them as soon as I can.
+A lightweight online translator for [Wox](https://github.com/Wox-launcher/Wox). Type `tr` followed by the original text. Add context or refine just one passage when needed. **These instructions describe the 1.0 development version.** The store and [Releases](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/releases/latest) may carry an earlier version.
 
-LuxTranslate is a translation plugin for [Wox](https://github.com/Wox-launcher/Wox). It uses the `tr` trigger keyword and chooses the direction from Wox's UI language and the configured pair language. With a Chinese UI, Chinese text defaults to English and other languages default to Chinese. You can also specify source and target languages explicitly.
+## First translation
 
-[Download the beta](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/releases/latest) · [Report an issue](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/issues)
+1. Try `tr Bolt ×20`. Before the first request, confirm the text recipient, choose another service or cancel. The default is Bilibili **Index-Translate-9B**, without a personal API key or model download.
+2. Press **Enter** to copy a finished translation. Press **Ctrl+G** to add `Ammo for crossbows.` as context. Only the selected source is retranslated; the reference is not part of the output.
+3. **Ctrl+J** requests a separate **Index-Translate-35B-A3B** translation of the selected source. **Ctrl+Enter** adopts the alternative. You can undo adoption; the default provider stays the same.
+
+Open more actions with **Alt+J** on Windows to correct the source, adjust the direction or tone, look up a word in context, specify a name or pin a comparison window. For longer texts, use the section view to revise one passage. If sentence boundaries do not match, larger units stay together. Interrupted translations can resume from unfinished sections.
+
+## Queries
+
+| Query | Action |
+| --- | --- |
+| `tr His name was forgotten.` | Translate ordinary text. `His`, `history` and `ms` are not commands |
+| `tr /text /help` | Translate literal text starting with a slash |
+| `tr /pro /ja:zh 手紙` | Japanese to Chinese, 35B only. `/9` selects 9B |
+| `tr /write /:en 我们会在周一前给出方案。` | Write for a recipient in the chosen language |
+| `tr /bar Hello`, `tr /copy Hello`, `tr /panel Hello` | Use the strip, clipboard or panel once. For typed input press Enter to send for strip or clipboard |
+| `tr /last`, `tr /recent` | Reopen the last result or the last two without a new request |
+| `tr /read`, `tr /once Hello` | Start or manage continuous reading; translate separately without reading or updating earlier context |
+| `tr /terms`, `tr /history` | Manage glossaries, view or search saved history |
+| `tr /access` | Revoke text permissions or reset the provider filter |
+| `tr /help` | Show shortcuts and examples |
+
+Typed input uses the Wox interface language and paired language for automatic direction. Selections and explicit OCR input default to the reading language. Set a fixed direction in settings or override it with `/en:zh` or `/:ja`. Select multiple providers explicitly with **Ctrl+F**; an empty filter uses the default. Previous provider selections are labelled in settings, not silently enabled.
+
+## Selection, screenshots and the strip
+
+- A Wox quick query can use `tr {wox:selected_text}`. After granting text access, use the silent query `tr /bar /text {wox:selected_text}` for a non-focusing strip. The strip and pinned reader use built-in Windows components on demand. Adjust position and duration in settings. `tr /last` opens the same result in the panel.
+- **Screenshot OCR is independent.** Existing `ocr tr` bindings work. When OCR supplies plain `tr` plus text, the plugin cannot reliably identify the input as a screenshot. Set the OCR destination prefix to `tr /ocr` to mark reading input or `tr /bar /ocr` for the strip. OCR itself may still bring Wox forward.
+- Choose **Capture a reference** on a translation to invoke Screenshot OCR. On return, confirm the source and reference before sending, or translate the new text separately. The pending reference expires after 90 seconds. Cancel via `tr /attach` or bypass with `/once`. There is no clipboard watcher.
+- **Direct image translation is separate.** Paste or drop a PNG, JPEG or WebP image up to 5 MiB into Wox. Select a compatible recipient and language. Submitting sends the full image. Text authorization does not authorize images.
+
+## Context, storage and providers
+
+Ordinary translations do not include previous results. Continuous reading can include up to two previous sources. Remove one, start a new passage or end the session. A detected change of application or an idle interval pauses context. Switching tabs in the same window is not always detectable; use `/once` for unrelated text.
+
+Apply terminology once, for the current reading session or in a named glossary. Only matching terms and usage notes from an enabled glossary accompany requests to a compatible model. The last two temporary entries can be disabled. Long-term local history is off for new installations and stores source texts and translations when enabled. Reopening a result does not resend it. Legacy history is shown separately and is not used as context.
+
+Both [Index-Translate](https://github.com/bilibili/Index-Translate) models run on the same service, which may be rate limited or unavailable. Nothing is automatically forwarded to another service on failure. Switch explicitly to Microsoft, Youdao, Caiyun, DeepL with a key, or a configured online model. Custom rows specify the endpoint, key and model; image support, temperature, reasoning effort and timeout depend on that model. Optional review and detailed explanations require a capable general-purpose model and are only sent on request. Refinement alone is not an independent review.
+
+## Installation and development
+
+The manifest declares Wox 2.4.8 or newer. Development used Wox 2.5.2 for Windows. Search the store for LuxTranslate or build this branch in the source directory:
+
+```bash
+pnpm install
+pnpm run build
+```
+
+Output goes to `dist/`. Windows builds use the system .NET Framework C# compiler for `TranslationOverlay.exe`. `make package` rebuilds, creates `wox.plugin.luxtranslate.wox` and removes the build directory. `pnpm test` and `pnpm run lint` are separate commands.
+
+[Report an issue](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/issues)
+
+<details>
+<summary>Historical demo and screenshots (0.1.x)</summary>
 
 ![Entering text and switching translation providers](screenshots/translation-demo.gif)
 
-This 10-second demo uses Wox v2.4.7 + LuxTranslate v0.1.4: enter two related English sentences, view Microsoft's actual Chinese translation, then switch to Youdao; both translations are real responses from the services.
-
-<details>
-<summary>View the translation result</summary>
-
 ![Actual translation of two related sentences](screenshots/context-translation.png)
-
-The preview displays the Chinese translation, full source text, and provider.
-
-</details>
-
-## Features
-
-- Quick translation with `tr <text>` and Enter-to-copy result actions.
-- Lightweight Chinese/English direction detection.
-- Multiple providers displayed in the same query, with one row per source updated in place on completion or failure.
-- Streaming LLM translations, with a clear warning for incomplete output.
-- Translation history cache that changes with the model or endpoint, plus a Translate again action to bypass it.
-- Optional preview details for source text, provider, and language direction.
-- Provider settings grouped by category, with API keys, base URLs, and models configured from editable table rows.
-
-## Model parameters in 0.1.7
-
-Edit a model row to configure temperature, reasoning effort and timeout. A blank temperature and Model default effort omit the corresponding request fields, avoiding HTTP 400 errors caused by forced temperature values. Effort is for OpenAI / compatible endpoints and must be supported by the model; keep Model default for Claude and DeepSeek. `none` explicitly disables reasoning and differs from Model default. Timeout is in milliseconds; leave blank to inherit the global setting or use `120000` for slower reasoning. Changing these parameters invalidates the configuration’s previous translation cache.
-
-## Providers
-
-LuxTranslate groups providers into two categories:
-
-| Category              | Providers                                                   |
-| --------------------- | ----------------------------------------------------------- |
-| No-setup translation  | Microsoft, Youdao, Caiyun                                   |
-| Large language models | OpenAI, Claude, DeepSeek, custom OpenAI-compatible endpoint |
-
-Notes:
-
-- Microsoft uses the same no-setup signed translator endpoint pattern used by LunaTranslator. It is not an official Azure Translator API contract and may change.
-- Youdao uses the signed desktop dictionary translation endpoint for lightweight lookups.
-- Caiyun uses the web translator JWT flow: it obtains a temporary JWT before requesting a translation. The current implementation only supports Chinese or English target languages. This is intended for lightweight lookups, rather than the official API with a user-supplied token.
-- OpenAI, DeepSeek, and custom LLM providers use the OpenAI-compatible chat completions format.
-- Claude uses the Anthropic Messages API format.
-
-## Installation
-
-Requires **Wox 2.4.8 or later**. Search for **LuxTranslate** in the Wox plugin store, or download `wox.plugin.luxtranslate.wox` from [GitHub Releases](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/releases/latest) and open it with Wox. The current release is [v0.1.8](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/releases/tag/v0.1.8).
-
-To build from source (current version: 0.1.8):
-
-```bash
-git clone https://github.com/stmluyuer/Wox.Plugin.LuxTranslate.git
-cd Wox.Plugin.LuxTranslate
-pnpm install
-pnpm build
-```
-
-The build output is written to `dist/`. With Make installed, run `make package` to create `wox.plugin.luxtranslate.wox`; this command rebuilds the plugin and removes `dist/` after packaging.
-
-## Usage
-
-### Translate images
-
-1. In **Large language model providers**, set **Input supported by the model** to **Text and images** for a vision-capable model. Use an OpenAI-compatible endpoint such as Gemini, or the Claude API.
-2. In the Wox 2.5.1 beta launcher, press `Ctrl+V` (`Cmd+V` on macOS) to paste a screenshot or image file. You can also drop image files into the launcher. Supported formats are PNG, JPEG, and WebP, up to 5 MiB per image.
-3. Open an image translation result, then choose the model and target language. LuxTranslate sends the image when you submit the form. Preview or copy the finished translation.
-
-ScreenshotOCR's **Recognize and translate** action can also send recognized text to LuxTranslate for translation with your existing text providers.
-
-### Commands
-
-| Command             | Description                        |
-| ------------------- | ---------------------------------- |
-| `tr hello`          | Use selected providers, or the default |
-| `tr 你好`           | Translate to English automatically |
-| `tr ms hello`       | Force Microsoft                    |
-| `tr youdao hello`   | Force Youdao                       |
-| `tr caiyun hello`   | Force Caiyun                       |
-| `tr openai hello`   | Force OpenAI                       |
-| `tr claude hello`   | Force Claude                       |
-| `tr deepseek hello` | Force DeepSeek                     |
-| `tr custom hello`   | Force the custom LLM endpoint      |
-| `tr ms en:ja hello` | Use Microsoft, English to Japanese |
-| `tr history`        | Show recent translation history    |
-| `tr history hello`  | Search translation history         |
-
-### Tip
-
-LuxTranslate works well with Wox's built-in quick query feature. Bind a hotkey to `tr {wox:selected_text}` to translate the currently selected text from any app without typing the query manually.
-
-## Configuration
-
-Release v0.1.4 selects multiple providers through Filters in the translation window (`Ctrl+F`, or `Cmd+F` on macOS).
-
-Version 0.1.6 selects individual model configurations, sharing the selection between Settings and the translation window. Requires Wox 2.4.8 or later, which includes the multi-select fix ([PR #4644](https://github.com/Wox-launcher/Wox/pull/4644)).
-
-- `Default provider`: used by normal `tr <text>` queries when no providers are selected.
-- `Translation providers (multiple)`: Settings and Filters in the translation window (`Ctrl+F`, or `Cmd+F` on macOS) share the selection. Each model configuration shows its name and model, including multiple entries for the same provider. Leave empty to use the default source. Upgrading maps each old provider selection to its previously used first configuration, without enabling other models.
-- `No-setup providers`: manage Microsoft, Youdao, and Caiyun-style providers.
-- `Large language model providers`: each row is an independent OpenAI, Claude, DeepSeek, or custom configuration. Give each its own name, API key, base URL, and model. Multiple rows can use the same provider. Empty fields produce a configuration prompt; credentials are never borrowed from another row. Editing a row preserves its selection, while copying it creates an independent configuration.
-- `History limit`: keeps 10 entries by default.
-- `Show source and provider details`: controls whether previews include source text, provider, and direction details.
-
-Result actions include Translate again and switching providers; both preserve the original text and language direction. Selection queries treat the entire selection as literal text and preserve line breaks and indentation, including words such as `history`.
-
-Every selected source keeps a result row for loading, translation, missing configuration, or request failure. Streaming model rows remain visible alongside ordinary translations and history results. “Translate again” keeps the same model configuration. Provider commands such as `tr openai` or `tr deepseek` query all configurations of that provider.
-
-## Development
-
-```bash
-pnpm install
-pnpm test
-pnpm build
-```
-
-Useful scripts:
-
-- `pnpm test`: run Jest tests.
-- `pnpm build`: run lint, format, and bundle to `dist/`.
-- `pnpm run lint`: run ESLint.
-
-## Screenshots
 
 ![Plugin basic settings](screenshots/settings-basic.jpg)
 
@@ -138,6 +71,8 @@ Useful scripts:
 ![Large language model row editor](screenshots/settings-llm-edit.jpg)
 
 ![Quick query tip](screenshots/quick-query-tip.jpg)
+
+</details>
 
 ## AI Assistance Disclosure
 
