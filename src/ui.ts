@@ -1,5 +1,6 @@
 import type { Context, Result, ResultAction, PublicAPI, PluginSettingDefinitionItem, WoxPreview, Query } from "@wox-launcher/wox-plugin"
 import { card, literal, type CardOptions } from "./view"
+import { documentRoute } from "./commands"
 import type { Settings } from "./catalog"
 
 export type Input = Query & { ContextData?: Record<string, string>; Refinements?: Record<string, string>; SessionId?: string }
@@ -43,15 +44,21 @@ export class UI {
   constructor(readonly api: PublicAPI) {}
   say: Labels = (cn, en) => (this.zh ? cn : en)
   private lifetime?: AbortSignal
-  bind(signal: AbortSignal) {
+  private hasQueryContext = false
+  bind(signal: AbortSignal, hasQueryContext: boolean) {
     this.lifetime = signal
+    this.hasQueryContext = hasQueryContext
   }
   card(id: string, result: Result, options?: CardOptions) {
     const active = this.lifetime
     return card(id, result, options, () => !active?.aborted)
   }
-  async go(c: Context, route: string) {
-    await this.api.ChangeQuery(c, { QueryType: "input", QueryText: this.trigger + " " + route })
+  async go(c: Context, route: string, context?: Record<string, string>) {
+    // 全文与分段是同一次阅读，切页不应把译本 ID 放进可编辑的输入框。
+    const doc = this.hasQueryContext && documentRoute(route)
+    const data = doc ? { luxDocument: doc } : context
+    const query = { QueryType: "input" as const, QueryText: this.trigger + " " + (doc ? "" : route), ...(data && { ContextData: data }) }
+    await this.api.ChangeQuery(c, query)
   }
   async notice(c: Context, msg: string) {
     const api = this.api as PublicAPI & { ShowToastMsg: (c: Context, o: { Message: string }) => Promise<{ Success: boolean }> }

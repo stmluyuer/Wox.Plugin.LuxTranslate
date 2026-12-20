@@ -31,6 +31,7 @@ export function plan(input: RequestInput, s: Settings, provider: TranslationSour
     owner: provider.id,
     providerName: provider.name,
     origin: originFor(provider),
+    fromOcr: input.origin === "ocr" ? true : undefined,
     from,
     to,
     units: prepare(input.text, prior?.at, isIndexProvider(provider.provider)),
@@ -75,7 +76,7 @@ export function describeFailure(err: unknown, say: Labels) {
       return say("段落边界未对齐。选择继续可分开翻译余下段落。", "Paragraph boundaries changed. Resume to translate the remaining passages separately.")
     if (err.message.startsWith("Word ")) return say("未能在译句中定位这个词，可改选短语。", "Could not align this word. Try selecting a phrase.")
     if (err.message === "Unseparated readings") return say("两种读法未能分开。请单译本句或选中两句合译。", "Readings not separated. Translate alone or combine explicitly.")
-    if (err.message.includes("protected markers")) return say("格式标记缺失或错位，未采用这段译文。", "Protected formatting changed. This part was not applied.")
+    if (err.message.includes("protected markers")) return say("这段的格式或占位符有变化，已保留原文。", "Formatting or placeholders changed. Source kept.")
     if (err instanceof IncompleteTranslationError) return say("响应中断，保留已完成的部分。", "Response interrupted. Finished sections are safe.")
     if (/HTTP 429/.test(err.message)) return say("请求过于频繁，请稍后重试。", "Rate limited. Retry later.")
     const status = err.message.match(/HTTP \d{3}/)?.[0]

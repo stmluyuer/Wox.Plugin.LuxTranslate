@@ -111,7 +111,7 @@ test("fast results and failures replace their rows while a slow model is still r
     await fastRows.promise
     expect(h.visible).toHaveLength(3)
     expect(h.visible[0].Title).toBe("你好")
-    expect(h.visible[1].Title).toBe("Alternative · No complete result. Check your connection or provider.")
+    expect(h.visible[1].Title).toBe("Translation incomplete")
     expect(h.visible[2].Title).toContain("Translating…")
   } finally {
     ready.resolve()

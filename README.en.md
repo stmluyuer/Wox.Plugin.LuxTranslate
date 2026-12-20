@@ -6,7 +6,7 @@ Type `tr` followed by the original text in [Wox](https://github.com/Wox-launcher
 
 **1.1.0 · WoxView · Wox 2.5.2+ · Node.js** · [Upgrade and rollback](#upgrade) · [Published versions](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/releases) · [Report an issue](https://github.com/stmluyuer/Wox.Plugin.LuxTranslate/issues)
 
-**Read the result in Wox.** A short translation fits in one row. Expand its preview to add context. Screenshots open for reading, and longer passages can use a section list. Use `tr`, not `luxlab`. No floating strip or separate reader is opened.
+**Read the result in Wox.** Short translations fit in one row. Screenshots open for reading. Press Enter to copy, Esc to hide. Choose View source to check a word or edit the original; open Actions for refinement, context and section comparison. Use `tr`, not `luxlab`. No floating strip or separate reader is opened.
 
 ## Try it: a bolt for a crossbow or a screw?
 
@@ -16,9 +16,9 @@ Type `tr` followed by the original text in [Wox](https://github.com/Wox-launcher
 
 ## Working in the preview
 
-- **Words in context:** Try `tr I left the bank and sat on the river bank.` In an authorized Bilibili result click each bank in the source. Each new occurrence sends its sentence with position markers to 9B. Reusing the same result at that position makes no extra request. A unique exact match is highlighted without changing the translation. Use a section for longer texts, or the action menu for a phrase.
+- **Words in context:** Try `tr I left the bank and sat on the river bank.` In an authorized Bilibili result, choose View source and click each occurrence of bank. Each new occurrence sends its sentence with position markers to 9B. Reusing the same result at that position makes no extra request. A unique exact match is highlighted without changing the translation. Use a section for longer texts, or the action menu for a phrase.
 - **Revisions:** Add context or correct the source without leaving Wox. Check the destination shown next to the form. Copy a candidate without adopting it, adopt it or undo. Click highlighted phrases like `by 30%` and `to 30%` for a local note. Additional actions cover tone, direction and terminology.
-- **Long texts:** The list initially shows up to 12 translatable sections. Navigate inside the preview using Contents, or open the paginated section comparison. Uncertain boundaries stay together. If translation stops, work on finished sections and resume the remaining text from the whole result. Copying completed passages is distinct from copying the whole translation.
+- **Long texts:** Navigation appears for longer passages, not just because a short message or a list of device fields contains line breaks. The list initially shows up to 12 translatable sections. Use Contents for longer documents, or choose Compare & refine sections in Actions. Uncertain boundaries stay together. If translation stops, work on finished sections and resume the remaining text from the whole result. Copying completed passages is distinct from copying the whole translation.
 
 ## Queries
 
@@ -40,7 +40,13 @@ For a one-off provider choice, try `tr /microsoft Hello`. Unknown slash commands
 
 Typed input uses the Wox interface language and paired language for automatic direction. Selections and explicit OCR input default to the reading language. Set a fixed direction in settings or override it with `/en:zh` or `/:ja`. Select multiple providers explicitly with **Ctrl+F**; an empty filter uses the default. Saved multi-provider selections take precedence. On the first multi-provider prompt, press **Ctrl+9** to send only the current source to 9B without changing the filter. Use `tr /9 /read text` to read with 9B.
 
+## Plugin settings
+
+The main page shows the default provider, provider filter, target language and how to present typed text and OCR results. More settings opens one group at a time: languages, reading and history, custom services or DeepL. Changing groups never changes your provider selection or clears hidden settings. Source text is collapsed by default; turn on Expand source text to keep it visible. Avoid screen sharing while editing keys.
+
 ## Selections and screenshots
+
+- **Screenshot hotkey:** On Wox hosts with query context, the input above the result shows only `tr` followed by a space. `OCR` before the language pair marks recognized text. Start typing to translate new text without the marker. View source keeps the complete OCR text. Opening `tr` manually never resends a capture; `tr screen` and `tr history` translate the words themselves. Use `tr /last` to reopen a result if recent results or history are enabled.
 
 - Bind a Wox query hotkey to `tr /text {wox:selected_text}`. Existing `tr`, `/bar` and screenshot hotkeys still work. Silent queries that need a preview hand off to the launcher without sending twice.
 - **[Screenshot OCR](https://github.com/stmluyuer/Wox.Plugin.ScreenshotOCR) is optional.** Keep using `ocr tr`. Only recognized text goes to translation. Older handoffs with coordinates are recognized; Wox handles positioning. No image, path or coordinates are sent with the text.

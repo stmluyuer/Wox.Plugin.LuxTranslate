@@ -41,11 +41,18 @@ const providers: Record<string, string> = {
 }
 const owns = (obj: object, key: string) => Object.prototype.hasOwnProperty.call(obj, key)
 
+// 隐藏上下文只允许定位已有译本；不把宿主传来的任意字符串当成可执行指令或待发送原文。
+export function documentRoute(route?: string) {
+  return route && /^\/(?:entry|sections) [a-f0-9]{12}(?: \d+)?$/.test(route) ? route : ""
+}
+
 // 只在显式的指令区认操作；普通词 His、history、ms、en，包括多行中的空白，都属于原文。
 export function inputOf(q: Input): RequestInput {
   const input: RequestInput = { text: "", origin: q.Type === "selection" ? "selection" : "input", explicit: false }
   if (q.Type === "selection") return { ...input, text: q.Selection.Text || "" }
-  let src = q.Search || ""
+  let src = q.Search || documentRoute(q.ContextData?.luxDocument)
+  // 老版本的窗口名称可能出现在 Wox 查询历史里；仅回到首页，不重发。
+  if (/^\/(?:截图|screen) \d+$/i.test(src)) return { ...input, page: "home" }
   // 保留显式字面量入口；失效的旧开关不允许隐式变成翻译请求。
   if (/^--(?:refresh|config)(?:=|\s|$)/i.test(src)) return { ...input, text: src, page: "literal" }
   // /ocr、/text 和 -- 将剩余文字整体视为字面输入。手动源或方向可放在它们前面。

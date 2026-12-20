@@ -2,7 +2,7 @@ import type { Context, PluginInitParams, Result, ResultAction } from "@wox-launc
 import { version as pluginVersion } from "../package.json"
 import { Catalog, translationSources, type ProviderRefinement, type Settings, type TranslationSource } from "./catalog"
 import { inputOf, type RequestInput } from "./commands"
-import { Desk, info } from "./desk"
+import { Desk, info, needsNavigation } from "./desk"
 import { Capture, DeliveryTrace } from "./delivery"
 import { imageResults } from "./images"
 import { Notebook, originFor, site, complete, sourceOf, targetOf, uid, type Edition, type Reading } from "./notebook"
@@ -46,6 +46,8 @@ class LuxTranslate {
   private active?: AbortController
   private shot?: Capture
   private serial = 0
+  private typingOcr = false
+  private screen?: { key: string; input: RequestInput; pid: number; session: string; trigger: string; entry?: string; parallel?: Edition[] }
   private leave?: () => void
   private dead = false
 
@@ -59,11 +61,16 @@ class LuxTranslate {
     await Promise.all([this.catalog.init(c), this.book.init(c)])
     this.ui.zh = this.catalog.zh
     await api.OnUnload(c, async () => this.dispose())
-    await api.OnLeavePluginQuery(c, () => this.leave?.())
+    await api.OnLeavePluginQuery(c, () => {
+      this.screen = undefined
+      this.typingOcr = false
+      this.leave?.()
+    })
     await api.Log(c, "Info", "LuxTranslate " + pluginVersion + " WoxView ready · Index 9B / 35B · " + (this.ui.zh ? "zh" : "en")).catch(() => undefined)
   }
   dispose() {
     this.dead = true
+    this.screen = undefined
     this.active?.abort()
     this.cancelShot()
     this.book.cancelCapture()
@@ -107,7 +114,11 @@ class LuxTranslate {
       : []
     const placeholders = drafts.map((e, i) => {
       const id = i === 0 && existing ? existing : "lux-" + uid()
-      return { ...row(busy, info(e), "", progressActions, 1000 - i), Id: id, Preview: loading(id, busy + " · " + info(e), input.text, "", compact, progressActions, current) }
+      return {
+        ...row(busy, info(e), "", progressActions, 1000 - i),
+        Id: id,
+        Preview: loading(id, busy + " · " + info(e), input.origin === "ocr" ? "" : input.text, "", compact, progressActions, current)
+      }
     })
     if (!job.detached) {
       if (existing) {
@@ -130,6 +141,11 @@ class LuxTranslate {
     const signal = shot ? shot.control.signal : view
     const detached = job.detached
     const d = book.draft(drafts)
+    desk.compare(drafts)
+    if (this.screen && this.screen.key === query.ContextData?.luxCapture && !query.Search) {
+      this.screen.entry = d.id
+      this.screen.parallel = drafts.length > 1 ? [...drafts] : undefined
+    }
     const remember = () => {
       book.publish(d, s.rememberRecent, detached)
       if (job.start) book.start(d, first, job.pid)
@@ -185,7 +201,7 @@ class LuxTranslate {
           if (signal.aborted || view.aborted) return
           const whole = sources.length === 1
           if (whole) {
-            const split = !existing && !waitingOnQualifier(e.units) && !e.ambiguous && !e.units.some(u => u.continues) && (e.units.length >= 3 || input.text.length > 240 || /\n\s*\n/.test(input.text))
+            const split = !existing && !waitingOnQualifier(e.units) && !e.ambiguous && !e.units.some(u => u.continues) && needsNavigation(e)
             nativeRows = desk.panel(d, e, id, compact, split)
           }
           const result = whole && nativeRows ? nativeRows[0] : desk.result(d, e, undefined, 1000 - i, id)
@@ -260,10 +276,7 @@ class LuxTranslate {
         const ratio = finalRows.length > 1 ? 0.34 : compact ? 0.38 : 0
         return { Results: finalRows, Refinements: refinements, Layout: { ResultPreviewWidthRatio: ratio } }
       }
-      return reply(
-        done.filter((r): r is NonNullable<typeof r> => !!r),
-        refinements
-      )
+      return { Results: done.filter((r): r is NonNullable<typeof r> => !!r), Refinements: refinements, Layout: { ResultPreviewWidthRatio: 0.32 } }
     } finally {
       working = false
       for (const item of placeholders) ui.release(item.Id)
@@ -366,28 +379,52 @@ class LuxTranslate {
     const { ui, catalog, book } = this
     const t = ui.say
     const startedAt = performance.now()
-    const input = inputOf(q)
+    const session = q.SessionId || c.Values?.SessionId || ""
+    // 只有空输入框能接收本次交接。用户在 tr 后打字时，即使宿主沿用了上下文，也按新原文解析。
+    const key = q.Type === "input" && !q.Search && !q.Command ? q.ContextData?.luxCapture : undefined
+    const screen = this.screen && key === this.screen.key && session === this.screen.session && q.TriggerKeyword === this.screen.trigger ? this.screen : undefined
+    // 连截时，较早的空查询可能晚到。不要取消正在处理的那一张，也不要消费它的原文。
+    if (key && !screen && this.screen) return reply()
+    const input = screen?.input ?? inputOf(q)
+    if (!screen) {
+      this.screen = undefined
+      // 逐字输入 tr /ocr 后还要继续写正文；不能在第一个字出现时把手输内容收走。
+      this.typingOcr = input.origin === "ocr" && !input.attachmentKey && (input.page === "help" || this.typingOcr)
+    }
     const control = new AbortController()
     this.active?.abort()
     this.active = control
     const signal = control.signal
-    ui.bind(signal)
-    const silent = (q.SessionId || c.Values?.SessionId || "").startsWith("core-")
-    const pid = q.Env?.ActiveWindowPid || 0
+    ui.bind(signal, !!q.ContextData)
+    const silent = session.startsWith("core-")
+    const pid = screen?.pid ?? (q.Env?.ActiveWindowPid || 0)
     this.leave = undefined
-    if (input.origin === "ocr" && !input.page && input.text.trim()) this.cancelShot()
+    if (!screen && input.origin === "ocr" && !input.page && input.text.trim()) this.cancelShot()
     if (input.page === "hide") this.shot?.hide()
+    if (q.TriggerKeyword && q.TriggerKeyword !== "*") ui.trigger = q.TriggerKeyword
+    // 快捷键交接只在内存保存原文，Wox 拿到的是空白的输入位和一个临时标识。
+    // 在授权提示、翻译和补框确认之前切换；刷新只回看，切换失败则沿用完整的原查询。
+    if (!screen && !silent && !this.typingOcr && input.origin === "ocr" && input.text.trim() && q.ContextData && q.Id && q.TriggerKeyword && q.TriggerKeyword !== "*") {
+      const handoff = { key: uid(), input, pid, session, trigger: q.TriggerKeyword }
+      this.screen = handoff
+      try {
+        await ui.go(c, "", { luxCapture: handoff.key })
+        return reply()
+      } catch {
+        if (signal.aborted || this.screen !== handoff) return reply()
+        this.screen = undefined
+      }
+    }
     const s = await catalog.load(c)
     if (signal.aborted) return reply()
     if (!s.rememberRecent) {
       book.recent = []
-      if (input.page !== "entry" && input.page !== "sections" && !book.attachment) book.current = undefined
+      if (!screen && input.page !== "entry" && input.page !== "sections" && !book.attachment) book.current = undefined
       this.leave = () => {
         control.abort()
         if (!book.attachment && this.active === control) book.current = undefined
       }
     }
-    if (q.TriggerKeyword && q.TriggerKeyword !== "*") ui.trigger = q.TriggerKeyword
     if (q.Type === "selection" && q.Selection.Type === "file") {
       return reply(await imageResults(c, ui, s, q.Selection.FilePaths || [], signal))
     }
@@ -398,6 +435,22 @@ class LuxTranslate {
     const originalFilter = s.visibleProviders.join(",")
     const filters = pick ? await catalog.refinements(c, s, q.Refinements) : []
     if (signal.aborted) return reply()
+    // 同一截图的预览刷新只回看；主动变更筛选时才按新的来源处理。
+    if (screen?.entry && originalFilter === s.visibleProviders.join(",")) {
+      const current = book.current
+      if (this.shot) {
+        const item = this.shot.watch(c, desk, signal, entry => {
+          book.current = entry
+        })
+        return { Results: [item], Refinements: filters, Layout: { ResultPreviewWidthRatio: 0 } }
+      }
+      if (current?.id === screen.entry) {
+        if (screen.parallel) desk.compare(screen.parallel)
+        const results = await pages(c, ui, catalog, book, s, desk, { ...input, page: "entry", text: current.id })
+        return { Results: results, Refinements: filters, Layout: { ResultPreviewWidthRatio: results.length > 1 ? 0.32 : 0 } }
+      }
+      return reply([row(t("本次截图已结束", "This capture has ended"), "", input.text, [ui.copy(input.text, t("复制原文", "Copy source"), true)])], filters)
+    }
     if (silent && input.page === "literal") {
       const message = t("未识别指令，未发送。请在 Wox 中查看 tr /help。", "Unknown command. Nothing sent. See tr /help in Wox.")
       return reply([row(message, "", "", [ui.action(message, ctx => ui.notice(ctx, message), true)])])
@@ -513,7 +566,10 @@ class LuxTranslate {
       )
       return reply([row(name, sources.map(site).join(", "), "", [action])])
     }
-    if (!authorized || start || input.origin === "selection" || (display === "copy" && input.origin !== "ocr")) return this.prompt(job)
+    if (!authorized || start || input.origin === "selection" || (display === "copy" && input.origin !== "ocr")) {
+      if (screen) screen.entry = undefined
+      return this.prompt(job)
+    }
     if (input.origin === "input") {
       // 原生选区和显式截图不必等待；对普通输入只提交暂时稳定的版本。
       await new Promise<void>(resolve => setTimeout(resolve, 270))

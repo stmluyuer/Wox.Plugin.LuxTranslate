@@ -14,15 +14,13 @@
       "plugin_description": "Translate selections, screenshots and longer texts in Wox. Read continuously and revise a section with 35B on demand.",
       "language_probe": "en",
       "settings_group_no_setup": "Online translation",
-      "settings_group_llm": "Custom online models",
-      "settings_group_display": "Results and history",
-      "settings_group_advanced": "Advanced",
-      "settings_provider": "Default source",
-      "settings_provider_tip": "Used with an empty filter. The default is Bilibili 9B. Confirm the recipient before sending text.",
+      "settings_group_display": "Translation results",
+      "settings_group_advanced": "More settings",
+      "settings_provider": "Default provider",
       "settings_visible_providers": "Provider filter",
-      "settings_visible_providers_tip": "Leave empty to use the default. This selection is shared with Filters in Wox. Selecting multiple providers sends text to each one.",
-      "settings_llm_provider_table": "Online API configurations",
-      "settings_llm_provider_table_tip": "Each row is an independently selectable model. Add multiple rows for the same provider with different names or models; each needs its own API key, Base URL and model. Temperature and reasoning default to omitted. Effort values depend on model support; Claude/DeepSeek must use Model default. For slow reasoning, set a longer per-model timeout (e.g. 120000 ms).",
+      "settings_visible_providers_tip": "Empty uses the default. Synced with Ctrl+F. Each selected provider receives the text.",
+      "settings_llm_provider_table": "Online models",
+      "settings_llm_provider_table_tip": "One model per row. Enter its base URL, API key and model ID. Keys are visible when editing.",
       "table_name": "Name",
       "table_provider": "Provider",
       "table_note": "Note",
@@ -38,18 +36,16 @@
       "reasoning_default": "Model default (do not send)",
       "reasoning_none": "None (explicitly disable reasoning)",
       "settings_source": "Source language",
-      "settings_source_tip": "Use auto detection unless a provider requires a fixed source language",
       "settings_target_language": "Target language",
-      "settings_target_language_tip": "Auto: smart direction based on Wox's selected language and pair language. Fixed: always translate to this language.",
-      "settings_pair_language": "Pair language",
-      "settings_pair_language_tip": "When translating text in Wox's selected language, use this as the target. Auto chooses English for Chinese UI and Chinese for other UI languages. Only effective when Target language is Auto.",
+      "settings_pair_language": "Paired language",
+      "settings_pair_language_tip": "With an automatic target, text in the Wox interface language translates into this language. Other text translates into the interface language.",
       "settings_timeout": "Request timeout",
-      "settings_history_limit": "Saved history (0 to disable)",
-      "settings_history_limit_tip": "Save up to this many translation tasks locally, including source text and translations. Off by default for new installations.",
-      "settings_show_preview_details": "Show source by default",
-      "settings_show_preview_details_tip": "Show source text with word lookup. Toggle it in the preview at any time.",
-      "settings_enable_speech_playback": "Show speech playback buttons",
-      "settings_enable_speech_playback_tip": "Show a manual read-aloud control on Windows. No automatic playback.",
+      "settings_history_limit": "Saved history limit",
+      "settings_history_limit_tip": "Blank or 0 turns saving off. History includes source text and translations.",
+      "settings_show_preview_details": "Expand source text",
+      "settings_show_preview_details_tip": "You can still expand the source in the preview to look up words.",
+      "settings_enable_speech_playback": "Show read-aloud button",
+      "settings_enable_speech_playback_tip": "Windows only. Never plays automatically.",
       "provider_openai": "OpenAI",
       "provider_claude": "Claude",
       "provider_deepseek": "DeepSeek",
@@ -63,35 +59,44 @@
       "lang_ar": "Arabic",
       "lang_fr": "French",
       "lang_de": "German",
-      "settings_online_note": "Bilibili Index-Translate: 9B for everyday use, 35B for refinement. Both are online services; no model download or API key required.",
-      "settings_ocr_display": "Screenshot results",
-      "settings_ocr_display_auto": "Automatic (read in Wox)",
-      "settings_ocr_display_tip": "Use a native Wox preview for OCR. Explicit copy mode is kept.",
-      "settings_quick_display": "Default action",
-      "settings_quick_display_tip": "Input and text selection: /panel adapts, /bar expands, /copy copies. Screenshot behavior is set separately.",
-      "settings_quick_display_note": "A short answer fits one row. Expand the preview for words or context. /bar expands the result in Wox.",
+      "settings_ocr_display": "Screenshots",
+      "settings_ocr_display_auto": "Auto (read in Wox)",
+      "settings_quick_display": "Typing and selections",
       "settings_display_panel": "Adaptive preview",
       "settings_display_bar": "Always expand preview",
       "settings_display_copy": "Copy translation",
-      "settings_remember_recent": "Keep the last two results in memory",
-      "settings_remember_recent_tip": "When off, results are kept for the current task only. Saved history is separate.",
-      "settings_deepl": "DeepL API key (optional)",
-      "settings_deepl_tip": "Enter a key to make DeepL available. Wox stores it locally. Leave blank to disable."
+      "settings_remember_recent": "Recent results",
+      "settings_deepl": "DeepL API key",
+      "settings_deepl_tip": "Stored locally by Wox. Clear to disable DeepL. Switch back to Collapsed when done.",
+      "settings_section": "Category",
+      "settings_closed": "Collapsed",
+      "settings_languages": "Language direction",
+      "settings_reading": "Reading and history",
+      "settings_services": "Custom services and timeout",
+      "settings_deepl_edit": "Edit DeepL key (visible text)",
+      "settings_filter_active": "Only the filtered provider is used. Synced with Ctrl+F. Clear to use the default.",
+      "settings_source_missing": "Provider removed",
+      "settings_filter_missing": "A filtered provider is unavailable. No text will be sent until you change or clear the filter.",
+      "settings_provider_missing": "Default provider unavailable. Choose another.",
+      "settings_detect": "Detect automatically",
+      "settings_pair_auto": "Auto (English for Chinese UI, otherwise Chinese)",
+      "settings_remember_on": "Keep the last two in memory",
+      "settings_remember_off": "Current task only",
+      "settings_timeout_tip": "Blank uses 10000 ms. You can override this per model below.",
+      "table_reasoning_tip": "For OpenAI and compatible endpoints that support this parameter. Use Model default for Claude and DeepSeek."
     },
     "zh_CN": {
       "plugin_name": "LuxTranslate",
       "plugin_description": "用 Wox 原生预览翻译选词、截图和长文。9B 快译，35B 按需精译，支持连读和局部修订。",
       "language_probe": "zh",
       "settings_group_no_setup": "在线翻译",
-      "settings_group_llm": "自配在线模型",
-      "settings_group_display": "结果与历史",
-      "settings_group_advanced": "高级设置",
+      "settings_group_display": "译文显示方式",
+      "settings_group_advanced": "更多设置",
       "settings_provider": "默认翻译源",
-      "settings_provider_tip": "筛选留空时使用。首次默认用哔哩哔哩 9B，发送文字前需确认服务商。",
       "settings_visible_providers": "翻译源筛选",
-      "settings_visible_providers_tip": "留空使用默认翻译源。这里与 Wox 翻译窗口的“筛选”共用选择；多选时，原文会分别发送给每个选中的来源。",
-      "settings_llm_provider_table": "在线 API 配置",
-      "settings_llm_provider_table_tip": "每一行都是独立可选的模型。可为同一供应商添加多行，用名称和模型区分；每行分别填写 API Key、Base URL 和模型。温度留空、推理强度选模型默认时不发送参数；强度须由模型支持，Claude/DeepSeek 请选模型默认。推理较慢时可单独设置较长超时，如 120000 毫秒。",
+      "settings_visible_providers_tip": "留空使用默认源。与 Ctrl+F 同步，多选会分别发送原文。",
+      "settings_llm_provider_table": "在线模型",
+      "settings_llm_provider_table_tip": "每行一个模型，需填写地址、密钥和模型名。编辑时密钥可见。",
       "table_name": "名称",
       "table_provider": "翻译源",
       "table_note": "备注",
@@ -106,19 +111,17 @@
       "table_model_timeout": "超时毫秒数（留空：全局设置）",
       "reasoning_default": "模型默认（不发送参数）",
       "reasoning_none": "none（明确关闭推理）",
-      "settings_source": "源语言",
-      "settings_source_tip": "除非翻译服务需要固定源语言，否则建议自动检测",
+      "settings_source": "原文语言",
       "settings_target_language": "目标语言",
-      "settings_target_language_tip": "自动：根据 Wox 选择的界面语言和配对语言智能判断方向。固定：始终翻译为此语言。",
       "settings_pair_language": "配对语言",
-      "settings_pair_language_tip": "当原文为 Wox 选择的界面语言时，翻译为此语言。自动会在中文界面下选择英文，在其他界面下选择中文。仅在目标语言为自动时生效。",
+      "settings_pair_language_tip": "仅在目标语言为自动时生效。原文与 Wox 界面同语时译成此语言，否则译成界面语言。",
       "settings_timeout": "请求超时",
-      "settings_history_limit": "保存历史条数（0 为关闭）",
-      "settings_history_limit_tip": "最多在本机保存多少次翻译任务，包括原文和译文。新安装默认关闭。",
+      "settings_history_limit": "本机历史条数",
+      "settings_history_limit_tip": "留空或填 0 不保存。开启后在本机保留原文和译文。",
       "settings_show_preview_details": "默认展开原文",
-      "settings_show_preview_details_tip": "在 Wox 预览中显示可查词的原文；仍可按需展开或收起。",
-      "settings_enable_speech_playback": "显示语音播放按钮",
-      "settings_enable_speech_playback_tip": "在 Windows 的预览中手动朗读。不会自动播放。",
+      "settings_show_preview_details_tip": "关闭后仍可在预览中展开原文查词。",
+      "settings_enable_speech_playback": "显示朗读按钮",
+      "settings_enable_speech_playback_tip": "仅限 Windows，不会自动播放。",
       "provider_openai": "OpenAI",
       "provider_claude": "Claude",
       "provider_deepseek": "DeepSeek",
@@ -132,20 +135,31 @@
       "lang_ar": "阿拉伯语",
       "lang_fr": "法语",
       "lang_de": "德语",
-      "settings_online_note": "哔哩哔哩 Index-Translate：日常用 9B，精译用 35B。两款模型都在线运行，无需下载或填写 API Key。",
-      "settings_ocr_display": "截图翻译结果",
+      "settings_ocr_display": "截图翻译",
       "settings_ocr_display_auto": "自动（在 Wox 中阅读）",
-      "settings_ocr_display_tip": "常规截图结果在 Wox 内显示，多段可分栏对照。原有复制模式仍生效。",
-      "settings_quick_display": "常用动作",
-      "settings_quick_display_tip": "手动输入和选词。可用 /panel 自适应、/bar 展开预览、/copy 直接复制；截图单独设置。",
-      "settings_quick_display_note": "短句默认一行，展开预览可点词、补参考。多段可并排对照，/bar 在 Wox 内展开。",
+      "settings_quick_display": "输入与选词",
       "settings_display_panel": "自适应预览",
       "settings_display_bar": "始终展开预览",
       "settings_display_copy": "复制译文",
-      "settings_remember_recent": "在内存中暂留最近两条结果",
-      "settings_remember_recent_tip": "关闭后，仅在当前任务中保留译文。长期历史另行设置。",
-      "settings_deepl": "DeepL API Key（可选）",
-      "settings_deepl_tip": "填写后可选择 DeepL。密钥由 Wox 保存在本机，留空不启用。"
+      "settings_remember_recent": "临时回看",
+      "settings_deepl": "DeepL 密钥",
+      "settings_deepl_tip": "由 Wox 保存在本机，清空后停用 DeepL。编辑后可切回“收起”。",
+      "settings_section": "分类",
+      "settings_closed": "收起",
+      "settings_languages": "语言方向",
+      "settings_reading": "阅读与回看",
+      "settings_services": "自定义服务与超时",
+      "settings_deepl_edit": "编辑 DeepL 密钥（明文）",
+      "settings_filter_active": "当前只用筛选中的来源。与 Ctrl+F 同步，清空后恢复默认。",
+      "settings_source_missing": "翻译源已移除",
+      "settings_filter_missing": "筛选中有不可用的来源，请重新选择或清空。当前不会发送。",
+      "settings_provider_missing": "默认源不可用，请重新选择。",
+      "settings_detect": "自动识别",
+      "settings_pair_auto": "自动（中文界面用英文，其他用中文）",
+      "settings_remember_on": "在内存中保留最近两条",
+      "settings_remember_off": "仅保留当前任务",
+      "settings_timeout_tip": "留空默认 10000 毫秒。可在下方单独设置各模型的超时。",
+      "table_reasoning_tip": "仅适用于支持此参数的 OpenAI 或兼容接口。Claude 和 DeepSeek 请选择模型默认。"
     }
   },
   "Entry": "index.js",
@@ -166,200 +180,29 @@
     }
   ],
   "SettingDefinitions": [
-    {
-      "Type": "head",
-      "Value": {
-        "Content": "i18n:settings_group_no_setup",
-        "Style": {}
-      }
-    },
-    {
-      "Type": "label",
-      "Value": {
-        "Content": "i18n:settings_online_note"
-      }
-    },
-    {
-      "Type": "dynamic",
-      "Value": {
-        "Key": "lux3_default_provider"
-      }
-    },
-    {
-      "Type": "dynamic",
-      "Value": {
-        "Key": "lux3_visible_providers"
-      }
-    },
-    {
-      "Type": "label",
-      "Value": {
-        "Content": "i18n:settings_visible_providers_tip"
-      }
-    },
-    {
-      "Type": "select",
-      "Value": {
-        "Key": "lux3_default_source_language",
-        "Label": "i18n:settings_source",
-        "Tooltip": "i18n:settings_source_tip",
-        "DefaultValue": "auto",
-        "Options": [
-          {
-            "Label": "i18n:lang_auto",
-            "Value": "auto"
-          },
-          {
-            "Label": "i18n:lang_zh",
-            "Value": "zh"
-          },
-          {
-            "Label": "i18n:lang_en",
-            "Value": "en"
-          },
-          {
-            "Label": "i18n:lang_ja",
-            "Value": "ja"
-          },
-          {
-            "Label": "i18n:lang_ko",
-            "Value": "ko"
-          },
-          {
-            "Label": "i18n:lang_ru",
-            "Value": "ru"
-          },
-          {
-            "Label": "i18n:lang_ar",
-            "Value": "ar"
-          },
-          {
-            "Label": "i18n:lang_fr",
-            "Value": "fr"
-          },
-          {
-            "Label": "i18n:lang_de",
-            "Value": "de"
-          }
-        ],
-        "Style": {
-          "Width": 320
-        }
-      }
-    },
+    { "Type": "head", "Value": { "Content": "i18n:settings_group_no_setup" } },
+    { "Type": "dynamic", "Value": { "Key": "lux3_default_provider" } },
+    { "Type": "dynamic", "Value": { "Key": "lux3_visible_providers" } },
     {
       "Type": "select",
       "Value": {
         "Key": "lux3_default_target_language",
         "Label": "i18n:settings_target_language",
-        "Tooltip": "i18n:settings_target_language_tip",
         "DefaultValue": "auto",
         "Options": [
-          {
-            "Label": "i18n:lang_auto",
-            "Value": "auto"
-          },
-          {
-            "Label": "i18n:lang_zh",
-            "Value": "zh"
-          },
-          {
-            "Label": "i18n:lang_en",
-            "Value": "en"
-          },
-          {
-            "Label": "i18n:lang_ja",
-            "Value": "ja"
-          },
-          {
-            "Label": "i18n:lang_ko",
-            "Value": "ko"
-          },
-          {
-            "Label": "i18n:lang_ru",
-            "Value": "ru"
-          },
-          {
-            "Label": "i18n:lang_ar",
-            "Value": "ar"
-          },
-          {
-            "Label": "i18n:lang_fr",
-            "Value": "fr"
-          },
-          {
-            "Label": "i18n:lang_de",
-            "Value": "de"
-          }
-        ],
-        "Style": {
-          "Width": 320
-        }
+          { "Label": "i18n:lang_auto", "Value": "auto" },
+          { "Label": "i18n:lang_zh", "Value": "zh" },
+          { "Label": "i18n:lang_en", "Value": "en" },
+          { "Label": "i18n:lang_ja", "Value": "ja" },
+          { "Label": "i18n:lang_ko", "Value": "ko" },
+          { "Label": "i18n:lang_ru", "Value": "ru" },
+          { "Label": "i18n:lang_ar", "Value": "ar" },
+          { "Label": "i18n:lang_fr", "Value": "fr" },
+          { "Label": "i18n:lang_de", "Value": "de" }
+        ]
       }
     },
-    {
-      "Type": "select",
-      "Value": {
-        "Key": "lux3_pair_language",
-        "Label": "i18n:settings_pair_language",
-        "Tooltip": "i18n:settings_pair_language_tip",
-        "DefaultValue": "auto",
-        "Options": [
-          {
-            "Label": "i18n:lang_auto",
-            "Value": "auto"
-          },
-          {
-            "Label": "i18n:lang_zh",
-            "Value": "zh"
-          },
-          {
-            "Label": "i18n:lang_en",
-            "Value": "en"
-          },
-          {
-            "Label": "i18n:lang_ja",
-            "Value": "ja"
-          },
-          {
-            "Label": "i18n:lang_ko",
-            "Value": "ko"
-          },
-          {
-            "Label": "i18n:lang_ru",
-            "Value": "ru"
-          },
-          {
-            "Label": "i18n:lang_ar",
-            "Value": "ar"
-          },
-          {
-            "Label": "i18n:lang_fr",
-            "Value": "fr"
-          },
-          {
-            "Label": "i18n:lang_de",
-            "Value": "de"
-          }
-        ],
-        "Style": {
-          "Width": 320
-        }
-      }
-    },
-    {
-      "Type": "newline",
-      "Value": {
-        "Style": {}
-      }
-    },
-    {
-      "Type": "head",
-      "Value": {
-        "Content": "i18n:settings_group_display",
-        "Style": {}
-      }
-    },
+    { "Type": "head", "Value": { "Content": "i18n:settings_group_display" } },
     {
       "Type": "select",
       "Value": {
@@ -367,23 +210,10 @@
         "Label": "i18n:settings_quick_display",
         "DefaultValue": "panel",
         "Options": [
-          {
-            "Label": "i18n:settings_display_panel",
-            "Value": "panel"
-          },
-          {
-            "Label": "i18n:settings_display_bar",
-            "Value": "bar"
-          },
-          {
-            "Label": "i18n:settings_display_copy",
-            "Value": "copy"
-          }
-        ],
-        "Style": {
-          "Width": 320
-        },
-        "Tooltip": "i18n:settings_quick_display_tip"
+          { "Label": "i18n:settings_display_panel", "Value": "panel" },
+          { "Label": "i18n:settings_display_bar", "Value": "bar" },
+          { "Label": "i18n:settings_display_copy", "Value": "copy" }
+        ]
       }
     },
     {
@@ -393,300 +223,37 @@
         "Label": "i18n:settings_ocr_display",
         "DefaultValue": "auto",
         "Options": [
-          {
-            "Label": "i18n:settings_ocr_display_auto",
-            "Value": "auto"
-          },
-          {
-            "Label": "i18n:settings_display_panel",
-            "Value": "panel"
-          },
-          {
-            "Label": "i18n:settings_display_bar",
-            "Value": "bar"
-          },
-          {
-            "Label": "i18n:settings_display_copy",
-            "Value": "copy"
-          }
-        ],
-        "Style": {
-          "Width": 320
-        },
-        "Tooltip": "i18n:settings_ocr_display_tip"
+          { "Label": "i18n:settings_ocr_display_auto", "Value": "auto" },
+          { "Label": "i18n:settings_display_panel", "Value": "panel" },
+          { "Label": "i18n:settings_display_bar", "Value": "bar" },
+          { "Label": "i18n:settings_display_copy", "Value": "copy" }
+        ]
       }
     },
+    { "Type": "head", "Value": { "Content": "i18n:settings_group_advanced" } },
     {
-      "Type": "label",
+      "Type": "select",
       "Value": {
-        "Content": "i18n:settings_quick_display_note"
+        "Key": "lux3_settings_section",
+        "Label": "i18n:settings_section",
+        "DefaultValue": "closed",
+        "Options": [
+          { "Value": "closed", "Label": "i18n:settings_closed" },
+          { "Value": "language", "Label": "i18n:settings_languages" },
+          { "Value": "reading", "Label": "i18n:settings_reading" },
+          { "Value": "services", "Label": "i18n:settings_services" },
+          { "Value": "deepl", "Label": "i18n:settings_deepl_edit" }
+        ]
       }
     },
-    {
-      "Type": "checkbox",
-      "Value": {
-        "Key": "lux3_show_preview_details",
-        "Label": "i18n:settings_show_preview_details",
-        "Tooltip": "i18n:settings_show_preview_details_tip",
-        "DefaultValue": "true",
-        "Style": {
-          "Width": 320
-        }
-      }
-    },
-    {
-      "Type": "checkbox",
-      "Value": {
-        "Key": "lux3_enable_speech_playback",
-        "Label": "i18n:settings_enable_speech_playback",
-        "Tooltip": "i18n:settings_enable_speech_playback_tip",
-        "DefaultValue": "false",
-        "Style": {
-          "Width": 320
-        }
-      }
-    },
-    {
-      "Type": "checkbox",
-      "Value": {
-        "Key": "lux3_remember_recent",
-        "Label": "i18n:settings_remember_recent",
-        "Tooltip": "i18n:settings_remember_recent_tip",
-        "DefaultValue": "true",
-        "Style": {
-          "Width": 360
-        }
-      }
-    },
-    {
-      "Type": "textbox",
-      "Value": {
-        "Key": "lux3_history_limit",
-        "Label": "i18n:settings_history_limit",
-        "Tooltip": "i18n:settings_history_limit_tip",
-        "DefaultValue": "0",
-        "Suffix": "items",
-        "MaxLines": 1,
-        "Validators": [
-          {
-            "Type": "is_number",
-            "Value": {
-              "IsInteger": true,
-              "IsFloat": false
-            }
-          }
-        ],
-        "Style": {
-          "Width": 220
-        }
-      }
-    },
-    {
-      "Type": "newline",
-      "Value": {
-        "Style": {}
-      }
-    },
-    {
-      "Type": "head",
-      "Value": {
-        "Content": "i18n:settings_group_llm",
-        "Style": {}
-      }
-    },
-    {
-      "Type": "table",
-      "Value": {
-        "Key": "lux3_llm_provider_table",
-        "Title": "i18n:settings_llm_provider_table",
-        "Tooltip": "i18n:settings_llm_provider_table_tip",
-        "DefaultValue": "[]",
-        "SortColumnKey": "name",
-        "SortOrder": "asc",
-        "MaxHeight": 260,
-        "Columns": [
-          {
-            "Key": "name",
-            "Label": "i18n:table_name",
-            "Type": "text",
-            "Width": 150
-          },
-          {
-            "Key": "provider",
-            "Label": "i18n:table_provider",
-            "Type": "select",
-            "Width": 180,
-            "SelectOptions": [
-              {
-                "Label": "i18n:provider_openai",
-                "Value": "openai"
-              },
-              {
-                "Label": "i18n:provider_claude",
-                "Value": "claude"
-              },
-              {
-                "Label": "i18n:provider_deepseek",
-                "Value": "deepseek"
-              },
-              {
-                "Label": "i18n:provider_custom_llm",
-                "Value": "llm_custom"
-              }
-            ]
-          },
-          {
-            "Key": "note",
-            "Label": "i18n:table_note",
-            "Type": "text",
-            "Width": 240
-          },
-          {
-            "Key": "apiKey",
-            "Label": "i18n:table_api_key",
-            "Type": "text",
-            "Width": 320,
-            "HideInTable": true
-          },
-          {
-            "Key": "baseUrl",
-            "Label": "i18n:table_base_url",
-            "Type": "text",
-            "Width": 360,
-            "HideInTable": true
-          },
-          {
-            "Key": "model",
-            "Label": "i18n:table_model",
-            "Type": "text",
-            "Width": 240,
-            "HideInTable": true
-          },
-          {
-            "Key": "supportsImage",
-            "Label": "i18n:table_model_input",
-            "Type": "select",
-            "Width": 240,
-            "HideInTable": true,
-            "SelectOptions": [
-              {
-                "Label": "i18n:table_model_input_text",
-                "Value": "false"
-              },
-              {
-                "Label": "i18n:table_model_input_image",
-                "Value": "true"
-              }
-            ]
-          },
-          {
-            "Key": "temperature",
-            "Label": "i18n:table_temperature",
-            "Type": "text",
-            "Width": 240,
-            "HideInTable": true
-          },
-          {
-            "Key": "reasoningEffort",
-            "Label": "i18n:table_reasoning_effort",
-            "Type": "select",
-            "Width": 240,
-            "HideInTable": true,
-            "SelectOptions": [
-              {
-                "Label": "i18n:reasoning_default",
-                "Value": ""
-              },
-              {
-                "Label": "i18n:reasoning_none",
-                "Value": "none"
-              },
-              {
-                "Label": "minimal",
-                "Value": "minimal"
-              },
-              {
-                "Label": "low",
-                "Value": "low"
-              },
-              {
-                "Label": "medium",
-                "Value": "medium"
-              },
-              {
-                "Label": "high",
-                "Value": "high"
-              },
-              {
-                "Label": "xhigh",
-                "Value": "xhigh"
-              },
-              {
-                "Label": "max",
-                "Value": "max"
-              }
-            ]
-          },
-          {
-            "Key": "requestTimeoutMs",
-            "Label": "i18n:table_model_timeout",
-            "Type": "text",
-            "Width": 240,
-            "HideInTable": true
-          }
-        ],
-        "Style": {
-          "Width": 720
-        }
-      }
-    },
-    {
-      "Type": "newline",
-      "Value": {
-        "Style": {}
-      }
-    },
-    {
-      "Type": "head",
-      "Value": {
-        "Content": "i18n:settings_group_advanced",
-        "Style": {}
-      }
-    },
-    {
-      "Type": "textbox",
-      "Value": {
-        "Key": "lux3_deepl_api_key",
-        "Label": "i18n:settings_deepl",
-        "Tooltip": "i18n:settings_deepl_tip",
-        "DefaultValue": "",
-        "MaxLines": 1,
-        "Style": {
-          "Width": 520
-        }
-      }
-    },
-    {
-      "Type": "textbox",
-      "Value": {
-        "Key": "lux3_request_timeout_ms",
-        "Label": "i18n:settings_timeout",
-        "DefaultValue": "10000",
-        "Suffix": "ms",
-        "MaxLines": 1,
-        "Validators": [
-          {
-            "Type": "is_number",
-            "Value": {
-              "IsInteger": true,
-              "IsFloat": false
-            }
-          }
-        ],
-        "Style": {
-          "Width": 220
-        }
-      }
-    }
+    { "Type": "dynamic", "Value": { "Key": "lux3_default_source_language" } },
+    { "Type": "dynamic", "Value": { "Key": "lux3_pair_language" } },
+    { "Type": "dynamic", "Value": { "Key": "lux3_show_preview_details" } },
+    { "Type": "dynamic", "Value": { "Key": "lux3_enable_speech_playback" } },
+    { "Type": "dynamic", "Value": { "Key": "lux3_remember_recent" } },
+    { "Type": "dynamic", "Value": { "Key": "lux3_history_limit" } },
+    { "Type": "dynamic", "Value": { "Key": "lux3_request_timeout_ms" } },
+    { "Type": "dynamic", "Value": { "Key": "lux3_llm_provider_table" } },
+    { "Type": "dynamic", "Value": { "Key": "lux3_deepl_api_key" } }
   ]
 }

@@ -33,6 +33,8 @@ export interface Edition {
   owner: string
   providerName: string
   origin: string
+  // origin 标识已授权的服务，不代表输入方式。旧记录没有来源标记时不猜测。
+  fromOcr?: true
   from: LanguageCode
   to: LanguageCode
   units: Unit[]

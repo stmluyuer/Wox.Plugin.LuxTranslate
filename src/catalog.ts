@@ -1,5 +1,6 @@
 import { Context, PublicAPI } from "@wox-launcher/wox-plugin"
 import { randomUUID } from "node:crypto"
+import { SECTION, SettingsPage } from "./settings-page"
 import { DEFAULT_SETTINGS, isValidLanguageCode, LanguageCode, parseProviderTableRows, PluginSettings, ProviderTableRow, TranslationProvider } from "./translate"
 
 export interface Settings extends PluginSettings {
@@ -29,6 +30,7 @@ const DEFAULT_SOURCE = "lux3_default_provider"
 const SELECTED = "lux3_visible_providers"
 const MODELS = "lux3_llm_provider_table"
 const KEYS = [
+  SECTION,
   DEFAULT_SOURCE,
   SELECTED,
   MODELS,
@@ -128,6 +130,7 @@ export class Catalog {
   private language: LanguageCode = "en"
   private queue: Promise<void> = Promise.resolve()
   private snapshot?: Settings
+  private page = new SettingsPage({})
   private revision = 0
   private refinementId = ""
   private lastCatalog = ""
@@ -168,23 +171,11 @@ export class Catalog {
   }
 
   private async dynamicSetting(ctx: Context, key: string) {
-    const multi = key === SELECTED
-    if (!multi && key !== DEFAULT_SOURCE) return {}
-    const sources = translationSources(await this.load(ctx))
-    return {
-      Type: "select",
-      DisabledInPlatforms: [],
-      IsPlatformSpecific: false,
-      Value: {
-        Key: key,
-        Label: multi ? "i18n:settings_visible_providers" : "i18n:settings_provider",
-        Tooltip: multi ? "i18n:settings_visible_providers_tip" : "i18n:settings_provider_tip",
-        DefaultValue: multi ? "" : "index9",
-        IsMulti: multi,
-        Options: sources.map(source => ({ Value: source.id, Label: source.name })),
-        Style: { Width: 640 }
-      }
+    const settings = await this.load(ctx)
+    if (key === DEFAULT_SOURCE || key === SELECTED) {
+      return this.page.provider(key, key === SELECTED, settings, translationSources(settings))
     }
+    return this.page.advanced(key)
   }
 
   private async modelRows(ctx: Context, value: string): Promise<ProviderTableRow[]> {
@@ -215,6 +206,7 @@ export class Catalog {
         values[key] = ((await this.api.GetSetting(ctx, key)) || "").trim()
       })
     )
+    this.page = new SettingsPage(values)
     const historyLimit = Number(values.lux3_history_limit)
     const settings: Settings = {
       ...DEFAULT_SETTINGS,
@@ -227,7 +219,7 @@ export class Catalog {
       woxLanguage: this.language,
       deeplApiKey: values.lux3_deepl_api_key,
       requestTimeoutMs: milliseconds(values.lux3_request_timeout_ms, DEFAULT_SETTINGS.requestTimeoutMs, 1),
-      showPreviewDetails: values.lux3_show_preview_details !== "false",
+      showPreviewDetails: values.lux3_show_preview_details === "true",
       enableSpeechPlayback: values.lux3_enable_speech_playback === "true",
       historyLimit: Number.isSafeInteger(historyLimit) && historyLimit >= 0 ? historyLimit : 0,
       ocrDisplay: values.lux3_ocr_display === "panel" || values.lux3_ocr_display === "bar" || values.lux3_ocr_display === "copy" ? values.lux3_ocr_display : "auto",

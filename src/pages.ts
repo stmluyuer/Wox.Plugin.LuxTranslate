@@ -5,7 +5,7 @@ import { translationSources } from "./catalog"
 import { UI, brief, choice, row, textField } from "./ui"
 import { type RequestInput } from "./commands"
 import { Notebook, sourceOf, targetOf, site, complete, uid } from "./notebook"
-import { Desk } from "./desk"
+import { Desk, directionLabel } from "./desk"
 import { glossaryPage } from "./glossary"
 import { contextWindow } from "./continuity"
 import { waitingOnQualifier } from "./qualifiers"
@@ -82,9 +82,11 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
         const u = active.units[i]
         list.push(u.fixed ? card(u.source, t("原样保留", "Kept as written"), u.source, [ui.copy(u.source, t("复制", "Copy"), true)], 10000 - j) : desk.result(doc, active, i, 10000 - j))
       })
-      if (start + pageSize < indices.length) list.push(go(t("下一页", "Next page"), "/sections " + doc.id + " " + (start + pageSize)))
-      if (start > 0) list.push(go(t("上一页", "Previous page"), "/sections " + doc.id + " " + Math.max(0, start - pageSize)))
-      const full = go(t("返回全文", "Full text"), "/entry " + doc.id)
+      const jump = (title: string, offset: number) =>
+        go(title, "/sections " + doc.id + " " + offset, (offset + 1) + "–" + Math.min(offset + pageSize, indices.length) + " / " + indices.length)
+      if (start + pageSize < indices.length) list.push(jump(t("下一页", "Next page"), start + pageSize))
+      if (start > 0) list.push(jump(t("上一页", "Previous page"), Math.max(0, start - pageSize)))
+      const full = go(t("返回全文", "Full text"), "/entry " + doc.id, "")
       return [...list, { ...full, Score: 1 }]
     }
     return [
@@ -108,14 +110,15 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
       const value = waitingOnQualifier(e.units) ? t("限制条件未译完 · 续译后查看", "Pending conditions · Resume to read") : targetOf(e)
       if (![raw, value, e.providerName].join("\n").toLowerCase().includes(filter)) continue
       const done = complete(e)
-      const meta = [new Date(d.time).toLocaleString(), e.providerName, e.from + " → " + e.to].join(" · ")
+      const meta = [new Date(d.time).toLocaleString(), e.providerName, directionLabel(e)].join(" · ")
       const title = done ? value : t("未完成 · ", "Incomplete · ") + raw
-      const body = [value, t("原文", "Source") + "\n" + raw].filter(Boolean).join("\n\n")
+      const body = [value, (!done || s.showPreviewDetails) && t("原文", "Source") + "\n" + raw].filter(Boolean).join("\n\n")
       const actions = [ui.link(t("打开译本", "Open translation"), "/entry " + d.id, true), ...(done ? [ui.copy(value)] : []), ui.copy(raw, t("复制原文", "Copy source"))]
       list.push(
         ui.card("lux-" + uid(), row(title, meta + " · " + brief(raw), body, actions, 2000 - list.length), {
           title: done ? t("译文", "Translation") : t("未完成", "Incomplete"),
-          subtitle: meta + " · " + t("版本数：", "Versions: ") + d.editions.length
+          subtitle: meta + (d.editions.length > 1 ? " · " + t("版本数：", "Versions: ") + d.editions.length : ""),
+          actions: []
         })
       )
     }
@@ -301,7 +304,7 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
     "Enter to copy · Expand using Wox's preview toggle\nCtrl+G for context · Ctrl+J to refine · Ctrl+Shift+G for both"
   )
   const scope = t("只发文字。首次使用新来源时先确认。", "Text only. Review each new destination before sending.")
-  const commands = t("用法与快捷键", "Commands & shortcuts")
+  const commands = t("更多功能与快捷键", "More features & shortcuts")
   if (page === "help") {
     const mode = [
       input.provider && nameOf(input.provider),
@@ -374,42 +377,47 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
         t("最近两次", "Recent translations")
       )
     )
-  } else {
-    if (cancel) rows.push(go(t("查看正在翻译的截图", "View ongoing translation"), "/last"))
-    if (targets.length > 1) {
-      rows.push(
-        card(
-          t("已选 ", "Selected: ") + targets.length + t(" 个来源", " providers"),
-          t("非连读时会分别发给每一家", "Outside reading, text goes to each"),
-          targets.join("\n") + "\n\n" + t("单次 9B 不带词表和前文，不改变筛选。", "9B once excludes context and terms without changing your filter."),
-          [ui.link(t("单次 9B", "9B once"), "/9 /once /text ", true), ui.link(t("管理来源", "Providers"), "/access")]
-        )
-      )
-    }
     rows.push(
-      card(
-        t("输入文字，立即翻译", "Type to translate"),
-        b.reading ? t("连读中 · ", "Reading · ") + b.reading.label : targets.join(" + "),
-        [scope, shortcuts, t("Ctrl+F 选择来源，多选会将文字发给每一家。", "Ctrl+F to choose providers. Multi-select sends text to each.")].join("\n\n"),
-        [ui.link(t("仅翻正文", "Text only"), "/once ", true), ui.link(t("发送范围", "Sharing"), "/access"), ui.link(commands, "/help")]
-      )
-    )
-    if (b.attachment) rows.push(go(t("待补上下文 · 查看或取消", "Pending reference · Review or cancel"), "/attach"))
-    if (!cancel && last) rows.push(go(t("上一次翻译", "Last translation"), "/last", brief(sourceOf(last.editions[last.active]))))
-    if (cancel) rows.push(go(t("取消本次截图翻译", "Cancel screenshot translation"), "/cancel"))
-    rows.push(
-      b.reading
-        ? go(t("连读中 · 管理前文与结束", "Reading · Context & stop"), "/read", b.reading.label)
-        : go(t("开始连读", "Start reading"), "/read", t("经确认后仅向同一来源附上前文", "Context goes to the same provider after confirmation")),
-      go(t("精译 · 直接使用 35B", "Refine · 35B only"), "/pro "),
-      go(t("对外表达 · 保留承诺和语气", "Write · Preserve tone and commitments"), "/write "),
       go(t("展开译文", "Expanded translation"), "/bar ", t("在 Wox 内展开预览", "Expand the preview in Wox")),
       go(t("最近两次", "Recent translations"), "/recent", recentState),
       go(t("翻译历史", "Translation history"), "/history", historyState, t("在 /history 后输入原文、译文或来源名筛选。", "Filter after /history by source text, translation or provider.")),
       go(t("作品词表", "Glossaries"), "/terms", b.book || t("未启用", "Off")),
-      go(t("来源与发送范围", "Providers & sharing"), "/access", t("Ctrl+F 选择来源 · 原图单独确认", "Ctrl+F to choose providers · Images stay separate")),
-      go(commands, "/help", trigger + " /help", shortcuts)
+      go(t("来源与发送范围", "Providers & sharing"), "/access", scope)
     )
+  } else {
+    if (cancel) rows.push(go(t("查看正在翻译的截图", "View ongoing translation"), "/last"))
+    // 首页只呈现当前任务和最近结果。无论预览是否展开，都让多源发送范围可见。
+    const multi = targets.length > 1
+    const prompt = b.reading
+      ? t("连读中 · ", "Reading · ") + b.reading.label
+      : multi
+        ? t("原文将分别发送给 ", "Text goes to ") + targets.length + t(" 个来源 · Ctrl+F 调整", " providers · Ctrl+F to change")
+        : targets[0]
+    const tools = [
+      ui.link(t("仅翻正文", "Text only"), "/once ", true),
+      ...(multi ? [ui.link(t("单次 9B · 不带前文或词表", "9B once · no context or glossary"), "/9 /once /text ")] : []),
+      ui.link(t("精译 · 哔哩哔哩 35B", "Refine · Bilibili 35B"), "/pro "),
+      ui.link(t("开始连读", "Start reading"), "/read"),
+      ui.link(t("对外表达", "Writing"), "/write "),
+      ui.link(t("展开译文", "Expanded translation"), "/bar "),
+      ui.link(t("发送范围", "Sharing"), "/access"),
+      ui.link(commands, "/help")
+    ]
+    const description = [
+      multi ? targets.join("\n") : "",
+      b.reading && multi ? t("退出连读后，文字会分别发给以上来源。", "Outside reading, each provider above receives the text.") : "",
+      scope,
+      t("Ctrl+F 选择来源", "Ctrl+F to choose providers")
+    ]
+      .filter(Boolean)
+      .join("\n\n")
+    rows.push(ui.card("lux-" + uid(), row(t("输入文字，立即翻译", "Type to translate"), prompt, description, tools), { actions: [], compact: !multi && !b.reading }))
+    if (b.attachment) rows.push(go(t("待补上下文 · 查看或取消", "Pending reference · Review or cancel"), "/attach"))
+    if (!cancel && last) rows.push(go(t("上一次翻译", "Last translation"), "/last", brief(sourceOf(last.editions[last.active]))))
+    if (cancel) rows.push(go(t("取消本次截图翻译", "Cancel screenshot translation"), "/cancel"))
+    if (b.reading) rows.push(go(t("连读中 · 管理前文与结束", "Reading · Context & stop"), "/read", b.reading.label))
+    if (b.book) rows.push(go(t("作品词表", "Glossary"), "/terms", b.book))
+    rows.push(go(commands, "/help", trigger + " /help", shortcuts))
   }
   return rows.map((item, i) => ({ ...item, Score: 1000 - i }))
 }

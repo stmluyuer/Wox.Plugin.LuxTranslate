@@ -134,7 +134,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   openaiApiKey: "",
   openaiModel: "",
   requestTimeoutMs: 10000,
-  showPreviewDetails: true,
+  showPreviewDetails: false,
   enableSpeechPlayback: false,
   historyLimit: 0
 }

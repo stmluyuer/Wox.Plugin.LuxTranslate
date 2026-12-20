@@ -60,16 +60,16 @@ export function card(id: string, result: Result, options: CardOptions = {}, curr
   const subtitle = options.subtitle ?? result.SubTitle
   const text = options.text ?? (result.Preview?.PreviewType === "text" ? String(result.Preview.PreviewData) : "")
   // 哪些操作露出由调用页决定；不能凭中英文标签推断动作，表单始终走原生确认。
-  const actions = (options.actions ?? (result.Actions ?? []).filter(a => a.Type !== "form").slice(0, 3)).filter(a => a.Type !== "form")
+  const actions = (options.actions ?? ((result.Actions?.length ?? 0) > 1 ? (result.Actions ?? []).filter(a => a.Type !== "form").slice(0, 2) : [])).filter(a => a.Type !== "form")
   const controls = actions.map((a, i) => btn("act" + i, literal(a.Name), a.IsDefault ? "primary" : "secondary"))
   let locked = false
   const preview = tree(
     "card-" + randomUUID(),
     paper("page", [
-      title && txt("heading", title, 18, ink, false),
+      title && txt("heading", title, 16, ink, false),
       subtitle && subtitle !== title && label("hint", subtitle),
-      controls.length > 0 && row("tools", ...controls),
-      text && text !== title && txt("content", text, 15)
+      text && text !== title && text !== subtitle && txt("content", text, 15),
+      controls.length > 0 && row("tools", ...controls)
     ]),
     options.compact,
     async (c, ev) => {

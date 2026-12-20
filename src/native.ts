@@ -4,14 +4,19 @@ import { wordOccurrences } from "./text"
 import { uid } from "./notebook"
 import { accent, warning, soft, ink, h, node, literal, txt, label, row, btn, box, paper, tree, runAction, type ViewEvent, type Node, type Part } from "./view"
 
+// 只有真正的单行短句才略微放大。终端、对白和表格不能仅凭字符少就当作标题。
+function readingSize(value: string) {
+  return value.length <= 32 && !/[\r\n]/.test(value) ? 17 : 16
+}
+
 export function loading(id: string, status: string, source: string, partial = "", hidden = false, actions: ResultAction[] = [], current: () => boolean = () => true) {
   return tree(
     "progress-" + id,
     paper("progress", [
       row("head", node("loading", "wait", { style: { width: 15, color: accent } }), label("status", status, accent)),
-      actions.length > 0 && row("task", ...actions.map((a, i) => btn("progress-" + i, a.Name, "outline"))),
-      partial && txt("draft", partial, 17),
-      source && txt("source", source.length > 1000 ? brief(source, 650) : source, 14, soft)
+      partial && txt("draft", partial, readingSize(partial)),
+      !partial && source && txt("source", brief(source, 140), 14, soft),
+      actions.length > 1 && row("task", ...actions.slice(1).map((a, i) => btn("progress-" + (i + 1), a.Name, "text")))
     ]),
     hidden,
     actions.length
@@ -42,9 +47,6 @@ interface Panel {
   undo?: ResultAction
   retry?: ResultAction
   withoutContext?: ResultAction
-  more?: ResultAction
-  speech?: ResultAction
-  standalone?: string
   continued?: string
   doneText?: string
   revisedFrom?: string
@@ -64,7 +66,6 @@ interface Panel {
   live: () => boolean
   lookup?: (hit: Hit, signal: AbortSignal) => Promise<{ text: string; error?: string }>
   edit: (c: Context, input: string, correct: boolean) => Promise<unknown>
-  sections?: (c: Context) => Promise<unknown>
   referenceTarget: string
   onCapture?: (c: Context) => Promise<unknown>
   returnFull?: (c: Context) => Promise<unknown>
@@ -89,9 +90,7 @@ export function nativeResult(model: Panel): Result {
     t = ui.say
   const doc = "view-" + uid()
   const actions = new Map<string, ResultAction | undefined>([
-    ["speak", m.speech],
     ["without", m.withoutContext],
-    ["versions", m.more],
     ["refine", m.refine],
     ["adopt", m.adopted],
     ["back", m.back],
@@ -140,7 +139,7 @@ export function nativeResult(model: Panel): Result {
     outlinePage = 0
   const copy = (c: Context, text: string) => ui.api.Copy(c, { type: "text", text })
   function source() {
-    if (!words.length && (!measures.length || sources.length > 1)) return txt("source", sources[sourcePage], 15, soft)
+    if (!words.length && (!measures.length || sources.length > 1)) return txt("source", sources[sourcePage], 14, soft)
     const spans: Node[] = []
     let cursor = 0
     for (const w of [...measures, ...words].sort((a, b) => a.start - b.start)) {
@@ -172,11 +171,11 @@ export function nativeResult(model: Panel): Result {
       cursor = pos + w.word.length
     }
     if (cursor < raw.length) spans.push(node("span", "tail", { text: literal(raw.slice(cursor)) }))
-    return node("text", "source", { text: "", selectable: true, style: { fontSize: 15, color: soft } }, spans)
+    return node("text", "source", { text: "", selectable: true, style: { fontSize: 14, color: soft } }, spans)
   }
   function translated() {
     const value = m.reading && !showAll ? m.reading.fresh : pages[page]
-    const size = m.text.length > 160 ? 16 : 20
+    const size = readingSize(value)
     // 查词是独立请求。只有该释义在现有译文中唯一出现时才标出，绝不改写正文。
     const at = active && lookupText ? value.indexOf(lookupText) : -1
     if (at < 0 || value.lastIndexOf(lookupText) !== at) return txt("target", value, size)
@@ -191,21 +190,19 @@ export function nativeResult(model: Panel): Result {
     const blocked = !!m.retry
     const changeSource = editing === "source"
     const notes = m.notes.filter(Boolean)
-    const tools: Part[] = m.candidates
-      ? [
-          m.adopted && btn("adopt", m.section === undefined ? t("采用候选", "Adopt") : t("采用本段", "Use section"), "primary"),
-          btn("copy", t("仅复制候选", "Copy candidate")),
-          m.back && btn("back", t("保留原译", "Keep current"), "text")
-        ]
-      : blocked
-        ? [btn("retry", t("续译剩余部分", "Resume unfinished"), "primary"), !!m.doneText && btn("completed", t("复制已完成部分", "Copy completed part"))]
+    // 预览里只常驻需要当场作出的选择；普通复制交给 Wox 默认动作。
+    const decision: Part[] = blocked
+      ? [btn("retry", m.doneText ? t("继续翻译", "Resume") : t("重试", "Retry"), "primary"), !!m.doneText && btn("completed", t("复制已译部分", "Copy finished text"))]
+      : m.candidates
+        ? [
+            m.adopted && btn("adopt", m.section === undefined ? t("采用此版", "Use this version") : t("采用本段", "Use section"), "primary"),
+            m.back && btn("back", t("保留原译", "Keep current"), "text")
+          ]
         : [
-            btn("copy", m.standalone ? t("复制独立句", "Copy standalone") : m.reading ? t("复制新句", "Copy new") : m.section !== undefined ? t("复制本段", "Copy section") : t("复制译文", "Copy")),
             m.continued && btn("continued", t("复制接读译法", "Copy continuation")),
+            m.reading && btn("expand", showAll ? t("只看新句", "Show new") : t("查看整屏", "Show full screen"), "text"),
             m.reading && btn("all", t("复制整屏", "Copy all"), "text"),
-            m.undo && btn("undo", m.section === undefined ? t("撤回采用", "Undo") : t("撤回本段", "Undo section")),
-            m.refine && btn("refine", m.section === undefined ? t("精译 · 35B", "Refine · 35B") : t("精译本段 · 35B", "Refine section · 35B"), "outline"),
-            btn("context", t("补充参考", "Context"), "outline")
+            m.undo && btn("undo", m.section === undefined ? t("撤回采用", "Undo adoption") : t("撤回本段", "Undo section"), "text")
           ]
     const editor = editing
       ? node("form", "edit-" + editing, { style: { gap: 9, alignItems: "stretch" }, onSubmit: h("submit") }, [
@@ -266,24 +263,18 @@ export function nativeResult(model: Panel): Result {
             parts.length > (outlinePage + 1) * 8 && btn("down", t("下一组", "Next"))
           )
       )
-    const toolbar = !editing && !blocked && row("main", ...tools)
-    const long = m.text.length > 360
+    const hasDecision = !editing && decision.some(Boolean)
+    const canReview = !editing && !blocked && !m.candidates
     const view = paper(
       "sheet-" + version,
       [
         label("meta", (m.candidates ? t("候选 · ", "Candidate · ") : "") + m.detail, blocked ? warning : soft),
         !editing &&
-          (blocked || parts.length > 0 || !!m.returnFull || !!m.sections) &&
-          row(
-            "nav",
-            ...(blocked ? tools : []),
-            m.returnFull && btn("full", t("回到全文", "Whole text")),
-            parts.length > 0 && btn("outline", navigator ? t("收起目录", "Hide outline") : t("段落目录", "Contents"), "outline"),
-            m.sections && btn("sections", t("分段对照", "Compare sections"), "text")
-          ),
+          (m.returnFull || parts.length > 0) &&
+          row("nav", m.returnFull && btn("full", t("回到全文", "Whole text"), "text"), parts.length > 0 && btn("outline", navigator ? t("收起目录", "Hide contents") : t("目录", "Contents"), "text")),
         jump,
-        long && toolbar,
-        long && editor,
+        editor,
+        blocked && hasDecision && row("retry", ...decision),
         m.reading && !showAll && label("overlap", t("上屏已读：", "Seen: ") + brief(m.reading.previous, 70)),
         !m.withheld && !!m.text && translated(),
         m.withheld && label("wait", t("限制条件尚未译完，暂不显示片段。", "Waiting for complete conditions."), warning),
@@ -292,13 +283,19 @@ export function nativeResult(model: Panel): Result {
           row("pager", page > 0 && btn("prev", t("上一页", "Previous")), label("number", page + 1 + " / " + pages.length), page + 1 < pages.length && btn("next", t("下一页", "Next"))),
         m.old && box("before", label("caption", t("当前采用", "Current version"), accent), txt("old", m.old, 15), m.revisedFrom && txt("before-source", m.revisedFrom, 14, soft)),
         notes.length > 0 && label("notes", notes.join(" · "), warning),
-        !long && toolbar,
-        !long && editor,
-        !editing && wordCard,
-        details && m.extras && box("basis", txt("context", m.extras, 14), m.withoutContext && btn("without", t("不带前文重译本屏", "Translate without prior context"), "outline")),
-        sourceVisible && words.length > 0 && label("help", t("点原词查义 · 仅将该词和所在句交给哔哩哔哩 9B", "Click a word · sends word and sentence to Bilibili 9B")),
-        sourceVisible && source(),
-        sourceVisible &&
+        !blocked && hasDecision && row("decision", ...decision),
+        !editing &&
+          row(
+            "reading",
+            btn("source", sourceVisible ? t("收起原文", "Hide source") : t("查看原文", "View source"), "text"),
+            !!m.extras && btn("details", details ? t("收起依据", "Hide context") : t("翻译依据", "Context used"), "text")
+          ),
+        !editing && details && m.extras && box("basis", txt("context", m.extras, 14), m.withoutContext && btn("without", t("不带前文重译本屏", "Translate without prior context"), "outline")),
+        !editing && sourceVisible && wordCard,
+        !editing && sourceVisible && words.length > 0 && label("help", t("点原词查义 · 仅将该词和所在句交给哔哩哔哩 9B", "Click a word · sends word and sentence to Bilibili 9B")),
+        !editing && sourceVisible && source(),
+        !editing &&
+          sourceVisible &&
           sources.length > 1 &&
           row(
             "rawpager",
@@ -307,20 +304,19 @@ export function nativeResult(model: Panel): Result {
             sourcePage + 1 < sources.length && btn("nextRaw", t("下页原文", "Next source"))
           ),
         m.interrupted && !m.withheld && box("interrupted", label("draft", t("中断片段 · 未采纳", "Incomplete · not adopted"), warning), txt("incomplete", m.interrupted, 14)),
-        row(
-          "other",
-          m.reading && btn("expand", showAll ? t("突出新句", "Show new") : t("含上屏全文", "Include overlap")),
-          !editing && !blocked && !m.candidates && btn("correct", t("纠正原文", "Edit source"), "text"),
-          btn("source", sourceVisible ? t("收起原文", "Hide source") : t("显示原文", "Show source"), "text"),
-          !!m.extras && btn("details", details ? t("收起依据", "Hide context") : t("翻译依据", "Context used"), "text"),
-          btn("raw", t("复制原文", "Copy source"), "text"),
-          !editing && m.speech && btn("speak", t("朗读译文", "Read aloud"), "text"),
-          !editing && m.more && btn("versions", t("版本对照", "Versions"), "text")
-        )
+        !editing &&
+          sourceVisible &&
+          row(
+            "other",
+            btn("raw", t("复制原文", "Copy source"), "text"),
+            canReview && btn("correct", t("纠正原文", "Edit source"), "text"),
+            canReview && btn("context", t("补充参考", "Context"), "text"),
+            canReview && m.refine && btn("refine", m.section === undefined ? t("精译 · 35B", "Refine · 35B") : t("精译本段 · 35B", "Refine section · 35B"), "text")
+          )
       ],
       offset
     )
-    return tree(doc, view, m.hidden, event)
+    return tree(doc, view, m.hidden && !sourceVisible && !editing, event)
   }
   async function redraw(c: Context) {
     queue = true
@@ -352,14 +348,14 @@ export function nativeResult(model: Panel): Result {
     }
     if (busy) return
     await ui.guard(c, async () => {
-      if (cmd === "measure") {
+      if (cmd === "measure" && sourceVisible) {
         selectedMeasure = measures.find(n => ev.Key === "measure-" + n.start)
         controller?.abort()
         active = undefined
         lookupBusy = false
         return redraw(c)
       }
-      if (cmd === "word" && m.lookup && !editing) {
+      if (cmd === "word" && m.lookup && !editing && sourceVisible) {
         const hit = words.find(w => ev.Key === "word-" + w.start)
         if (!hit || (active === hit && !lookupError)) return
         controller?.abort()
@@ -398,11 +394,21 @@ export function nativeResult(model: Panel): Result {
         controller?.abort()
         selectedMeasure = undefined
         active = undefined
+        navigator = false
+        offset = 0
+        version++
         editing = cmd === "context" ? "context" : "source"
         draft = editing === "source" ? raw : m.context
       } else if (cmd === "cancel") editing = undefined
-      else if (cmd === "source") sourceVisible = !sourceVisible
-      else if (cmd === "outline") navigator = !navigator
+      else if (cmd === "source") {
+        sourceVisible = !sourceVisible
+        if (!sourceVisible) {
+          controller?.abort()
+          active = undefined
+          selectedMeasure = undefined
+          lookupBusy = false
+        }
+      } else if (cmd === "outline") navigator = !navigator
       else if (cmd === "up" || cmd === "down") outlinePage = Math.max(0, Math.min(Math.ceil(parts.length / 8) - 1, outlinePage + (cmd === "up" ? -1 : 1)))
       else if (cmd === "details") details = !details
       else if (cmd === "expand") showAll = !showAll
@@ -438,7 +444,6 @@ export function nativeResult(model: Panel): Result {
             const input = (value as { body?: string })?.body
             if (typeof input === "string") await m.edit(c, input, editing === "source")
           } else if (cmd === "capture") await m.onCapture?.(c)
-          else if (cmd === "sections") await m.sections?.(c)
           else if (cmd === "full") await m.returnFull?.(c)
           else if (cmd?.startsWith("goto") && navigator) {
             const target = parts.find(p => "goto" + p.index === cmd)
@@ -452,5 +457,15 @@ export function nativeResult(model: Panel): Result {
       await redraw(c)
     })
   }
-  return { ...original, Id: id, Preview: build() }
+  // 鼠标与操作菜单共用同一预览，不通过改写查询重复发送原文。
+  const menu = [...(original.Actions || [])]
+  if (!m.retry && !m.candidates) {
+    const at = m.refine ? menu.indexOf(m.refine) + 1 : 1
+    menu.splice(
+      Math.max(1, at),
+      0,
+      ui.action(t("查看 / 收起原文", "Toggle source"), c => event(c, { Handler: "source" }))
+    )
+  }
+  return { ...original, Actions: menu, Id: id, Preview: build() }
 }
