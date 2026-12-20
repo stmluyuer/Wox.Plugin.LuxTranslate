@@ -31,6 +31,14 @@ export function choice(Key: string, Label: string, items: Array<[string, string]
 export class UI {
   trigger = "tr"
   zh = false
+  // 同一查询中，快源的操作可能在慢源结束前就更新了结果。最终答复要沿用那一行的最新内容和操作。
+  private readonly liveRows = new Map<string, Result>()
+  track(id: string, result: Result) {
+    this.liveRows.set(id, result)
+  }
+  release(id: string) {
+    this.liveRows.delete(id)
+  }
   constructor(readonly api: PublicAPI) {}
   say: Labels = (cn, en) => (this.zh ? cn : en)
   async go(c: Context, route: string) {
@@ -48,6 +56,11 @@ export class UI {
   async update(c: Context, id: string, patch: Partial<Result>) {
     if (!id) return false
     try {
+      const live = this.liveRows.get(id)
+      if (live && live !== patch) {
+        const { Title, SubTitle, Preview, Tails, Actions, Icon } = patch
+        for (const [key, value] of Object.entries({ Title, SubTitle, Preview, Tails, Actions, Icon })) if (value !== undefined) Object.assign(live, { [key]: value })
+      }
       return !!(await this.api.UpdateResult(c, { Id: id, Title: patch.Title, SubTitle: patch.SubTitle, Preview: patch.Preview, Tails: patch.Tails, Actions: patch.Actions, Icon: patch.Icon }))
     } catch {
       return false

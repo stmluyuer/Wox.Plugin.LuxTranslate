@@ -97,6 +97,9 @@
       "configuration_required_title": "Configuration required",
       "configuration_removed_title": "Model configuration is missing; choose a source in Settings",
       "settings_online_note": "Bilibili Index-Translate: 9B for everyday use, 35B for refinement. Both are online services; no model download or API key required.",
+      "settings_ocr_display": "Screenshot results",
+      "settings_ocr_display_auto": "Automatic (Windows strip for one provider)",
+      "settings_ocr_display_tip": "Automatic uses the strip on Windows for single-source OCR, and the panel for comparison. Explicit shortcuts take precedence.",
       "settings_quick_display": "Default action",
       "settings_quick_display_tip": "Applies to ordinary tr queries. Override for one query with tr /panel, tr /bar or tr /copy. An OCR tool can use tr /ocr as its prefix.",
       "settings_quick_display_note": "For typed text, press Enter to show the strip or copy. Use /panel, /bar or /copy for one query. OCR prefix: tr /ocr.",
@@ -199,6 +202,9 @@
       "configuration_required_title": "需要配置",
       "configuration_removed_title": "模型配置已不存在，请在设置中重新选择翻译源",
       "settings_online_note": "哔哩哔哩 Index-Translate：日常用 9B，精译用 35B。两款模型都在线运行，无需下载或填写 API Key。",
+      "settings_ocr_display": "截图翻译结果",
+      "settings_ocr_display_auto": "自动（Windows 单源轻译条）",
+      "settings_ocr_display_tip": "自动时，Windows 单源截图优先轻译条，多源比较保留面板，常用动作设为复制时仍复制。显式快捷操作优先。",
       "settings_quick_display": "常用动作",
       "settings_quick_display_tip": "用于普通 tr 查询。单次可用 tr /panel、tr /bar 或 tr /copy 覆盖。OCR 工具可使用 tr /ocr 作为前缀。",
       "settings_quick_display_note": "手输时，轻译条和复制需回车确认。单次可用 /panel、/bar、/copy 指定动作。OCR 联动前缀：tr /ocr。",
@@ -447,6 +453,22 @@
           "Width": 320
         },
         "Tooltip": "i18n:settings_quick_display_tip"
+      }
+    },
+    {
+      "Type": "select",
+      "Value": {
+        "Key": "ocr_display",
+        "Label": "i18n:settings_ocr_display",
+        "DefaultValue": "auto",
+        "Options": [
+          { "Label": "i18n:settings_ocr_display_auto", "Value": "auto" },
+          { "Label": "i18n:settings_display_panel", "Value": "panel" },
+          { "Label": "i18n:settings_display_bar", "Value": "bar" },
+          { "Label": "i18n:settings_display_copy", "Value": "copy" }
+        ],
+        "Style": { "Width": 320 },
+        "Tooltip": "i18n:settings_ocr_display_tip"
       }
     },
     {

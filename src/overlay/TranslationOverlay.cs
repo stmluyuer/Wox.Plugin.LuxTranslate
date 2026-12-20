@@ -40,9 +40,9 @@ internal static class TranslationOverlay
         using (Graphics screen = Graphics.FromHwnd(IntPtr.Zero)) return screen.DpiX / 96f;
     }
 
-    private static string Field(StreamReader input)
+    private static string Decode(string line)
     {
-        return Encoding.UTF8.GetString(Convert.FromBase64String(input.ReadLine())).Replace('\0', '\uFFFD');
+        return Encoding.UTF8.GetString(Convert.FromBase64String(line)).Replace('\0', '\uFFFD');
     }
 
     [STAThread]
@@ -51,23 +51,17 @@ internal static class TranslationOverlay
         try
         {
             using (StreamReader input = new StreamReader(Console.OpenStandardInput(), Encoding.ASCII))
+            using (StreamWriter output = new StreamWriter(Console.OpenStandardOutput(), Encoding.ASCII))
             {
+                output.AutoFlush = true;
                 string[] header = input.ReadLine().Split(' ');
+                bool reading = header[0] == "reader";
                 int duration = int.Parse(header[1]);
                 chinese = header[2] == "zh";
-                string caption = Field(input).Replace('\r', ' ').Replace('\n', ' ');
-                string translation = Field(input);
-                string source = Field(input);
-
-                // 父进程被强制结束时没有卸载回调，管道断开也要关闭固定窗。
-                System.Threading.Thread watcher = new System.Threading.Thread(delegate()
-                {
-                    try { input.Read(); }
-                    catch (IOException) {}
-                    Environment.Exit(0);
-                });
-                watcher.IsBackground = true;
-                watcher.Start();
+                string caption = Decode(input.ReadLine()).Replace('\r', ' ').Replace('\n', ' ');
+                string translation = Decode(input.ReadLine());
+                Rectangle avoid = reading ? Rectangle.Empty :
+                    new Rectangle(int.Parse(header[3]), int.Parse(header[4]), int.Parse(header[5]), int.Parse(header[6]));
 
                 try { SetProcessDpiAwarenessContext(new IntPtr(-4)); }
                 catch (EntryPointNotFoundException) { SetProcessDPIAware(); }
@@ -75,20 +69,32 @@ internal static class TranslationOverlay
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Point cursor = Cursor.Position;
-                scale = MonitorScale(cursor);
-                Rectangle work = Screen.FromPoint(cursor).WorkingArea;
-                using (Form window = header[0] == "reader"
-                    ? Reader(work, caption, translation, source)
-                    : new Strip(work, cursor, header[0], duration, caption, translation))
+                Screen screen = avoid.IsEmpty ? Screen.FromPoint(cursor) : Screen.FromRectangle(avoid);
+                Rectangle work = screen.WorkingArea;
+                scale = MonitorScale(new Point(work.Left + work.Width / 2, work.Top + work.Height / 2));
+                using (Form window = reading
+                    ? (Form)new Reader(work, caption, translation, input, output, int.Parse(header[3]))
+                    : new Strip(work, cursor, header[0], duration, caption, translation, Rectangle.Intersect(avoid, work), header[7] == "1"))
                 {
                     window.Shown += delegate
                     {
                         window.Refresh();
-                        using (Stream output = Console.OpenStandardOutput())
+                        output.WriteLine((char)1);
+                        // 仅管道线程阻塞读取，窗口保持响应；父进程异常退出也能回收固定窗。
+                        System.Threading.Thread watcher = new System.Threading.Thread(delegate()
                         {
-                            output.WriteByte(1);
-                            output.Flush();
-                        }
+                            try
+                            {
+                                string line;
+                                while ((line = input.ReadLine()) != null && reading)
+                                    window.BeginInvoke(new Action<string>(((Reader)window).Receive), line);
+                            }
+                            catch (IOException) {}
+                            catch (InvalidOperationException) {}
+                            Environment.Exit(0);
+                        });
+                        watcher.IsBackground = true;
+                        watcher.Start();
                     };
                     Application.Run(window);
                 }
@@ -136,7 +142,7 @@ internal static class TranslationOverlay
         private readonly string text;
         private readonly Rectangle body;
 
-        public Strip(Rectangle work, Point cursor, string position, int duration, string caption, string translation)
+        public Strip(Rectangle work, Point cursor, string position, int duration, string caption, string translation, Rectangle avoid, bool recall)
         {
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -153,9 +159,9 @@ internal static class TranslationOverlay
             {
                 SizeF measured = graphics.MeasureString(text, bodyFace, maxWidth);
                 title = String.IsNullOrWhiteSpace(caption) ? "LuxTranslate" : caption;
-                if (duration == 0) title = Local("固定", "Pinned") + "  ·  " + title;
+                if (duration == 0) title = Local("固定 · tr /hide 关闭", "Pinned · tr /hide to close") + "  ·  " + title;
                 if (translation.Length > 2048 || measured.Height > maxHeight)
-                    title = Local("节选", "Excerpt") + "  ·  " + title;
+                    title = (recall ? Local("节选 · tr /last 回看", "Excerpt · tr /last to reopen") : Local("节选", "Excerpt")) + "  ·  " + title;
                 int titleWidth = (int)Math.Ceiling(graphics.MeasureString(title, titleFace).Width) + Px(16);
                 int width = measured.Height > Px(34) ? maxWidth : (int)Math.Ceiling(measured.Width) + Px(3);
                 width = Math.Min(maxWidth, Math.Max(Math.Max(width, titleWidth), Px(142)));
@@ -172,7 +178,8 @@ internal static class TranslationOverlay
                 y = cursor.Y + Px(30);
                 if (y + h > work.Bottom - gap) y = Math.Max(work.Top + gap, cursor.Y - h - gap);
             }
-            Bounds = new Rectangle(x, y, w, h);
+            Rectangle preferred = new Rectangle(x, y, w, h);
+            Bounds = avoid.IsEmpty ? preferred : Place(work, avoid, preferred, position == "cursor", gap);
             using (GraphicsPath shape = new GraphicsPath())
             {
                 int d = Px(24);
@@ -189,6 +196,28 @@ internal static class TranslationOverlay
                 timer.Tick += delegate { Close(); };
                 Shown += delegate { timer.Start(); };
             }
+        }
+
+        // 先选框选区域所在屏幕，再比较上下左右的实际重叠面积。区域过大时尽量少挡字。
+        private static Rectangle Place(Rectangle work, Rectangle avoid, Rectangle preferred, bool nearby, int gap)
+        {
+            int w = preferred.Width, h = preferred.Height;
+            int x = avoid.Left + (avoid.Width - w) / 2, y = avoid.Top + (avoid.Height - h) / 2;
+            if (nearby) preferred.Location = new Point(x, avoid.Bottom + gap);
+            Rectangle best = preferred;
+            long score = long.MaxValue;
+            foreach (Point point in new[] { preferred.Location, new Point(x, avoid.Bottom + gap),
+                new Point(x, avoid.Top - gap - h), new Point(avoid.Left - gap - w, y), new Point(avoid.Right + gap, y) })
+            {
+                Rectangle candidate = new Rectangle(
+                    Math.Max(work.Left + gap, Math.Min(point.X, work.Right - gap - w)),
+                    Math.Max(work.Top + gap, Math.Min(point.Y, work.Bottom - gap - h)), w, h);
+                Rectangle overlap = Rectangle.Intersect(candidate, avoid);
+                long cost = (long)overlap.Width * overlap.Height * 1000000
+                    + Math.Abs(candidate.Left - preferred.Left) + Math.Abs(candidate.Top - preferred.Top);
+                if (cost < score) { best = candidate; score = cost; }
+            }
+            return best;
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -219,66 +248,319 @@ internal static class TranslationOverlay
         }
     }
 
-    // 对照窗只在主动选择“阅读”后打开，与后续轻译条独立，正文可选择、复制。
-    private static Form Reader(Rectangle work, string caption, string translation, string source)
+    // 每侧都用一个连续可复制的正文控件。范围由翻译任务提供，不按字数猜测另一边的句界。
+    private sealed class Pane : RichTextBox
     {
-        int width = Math.Min(work.Width - Px(32), Px(480));
-        int height = Math.Min(work.Height - Px(48), Px(740));
-        Form reader = new Form
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
+        private const int WM_SETREDRAW = 11, EM_GETFIRSTVISIBLELINE = 0xCE, EM_LINESCROLL = 0xB6;
+        private readonly Label heading;
+        private readonly string name;
+        private readonly int[] start;
+        private readonly int[] end;
+        private int first = -1, last;
+
+        public Pane(Panel panel, string label, string text, Color color, int size, int count)
         {
-            Text = String.IsNullOrWhiteSpace(caption) ? "LuxTranslate" : "LuxTranslate  ·  " + caption,
-            ShowIcon = false,
-            KeyPreview = true,
-            TopMost = true,
-            StartPosition = FormStartPosition.Manual,
-            MinimumSize = new Size(Px(275), Px(290)),
-            Bounds = new Rectangle(work.Right - width - Px(16), work.Top + (work.Height - height) / 2, width, height),
-            BackColor = Background
-        };
-        reader.KeyDown += delegate(object sender, KeyEventArgs e)
+            name = label;
+            start = new int[count];
+            end = new int[count];
+            Dock = DockStyle.Fill;
+            ReadOnly = true;
+            DetectUrls = false;
+            BorderStyle = BorderStyle.None;
+            BackColor = Background;
+            ForeColor = color;
+            Font = Face(size);
+            ScrollBars = RichTextBoxScrollBars.Vertical;
+            Text = text;
+            panel.BackColor = Background;
+            panel.Padding = new Padding(Px(16), Px(11), Px(12), Px(10));
+            heading = new Label { Text = label, ForeColor = Mint, Font = Face(14), Dock = DockStyle.Top, Height = Px(29) };
+            panel.Controls.Add(this);
+            panel.Controls.Add(heading);
+        }
+
+        public void Group(int index, int offset, int length)
         {
-            if (e.KeyCode == Keys.Escape) reader.Close();
-        };
-        SplitContainer split = new SplitContainer
+            start[index] = offset;
+            end[index] = offset + length;
+        }
+
+        public int Locate(int index)
         {
-            Orientation = Orientation.Horizontal,
-            Size = reader.ClientSize,
-            Dock = DockStyle.Fill,
-            BackColor = Color.FromArgb(54, 68, 85),
-            SplitterWidth = Px(5),
-            SplitterDistance = reader.ClientSize.Height / 2,
-            Panel1MinSize = Px(90),
-            Panel2MinSize = Px(90)
-        };
-        AddPane(split.Panel1, Local("译文", "Translation"), translation, Ink, 18);
-        AddPane(split.Panel2, Local("原文", "Original"), source, Color.FromArgb(200, 211, 226), 16);
-        reader.Controls.Add(split);
-        return reader;
+            int hit = Array.BinarySearch(start, index);
+            return hit < 0 ? Math.Max(0, ~hit - 1) : hit;
+        }
+
+        public int TopLine
+        {
+            get { return SendMessage(Handle, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero).ToInt32(); }
+            set
+            {
+                int delta = Math.Max(0, value) - TopLine;
+                if (delta != 0) SendMessage(Handle, EM_LINESCROLL, IntPtr.Zero, new IntPtr(delta));
+            }
+        }
+
+        public int LineAt(int index) { return GetLineFromCharIndex(start[index]); }
+
+        public int LineSpan(int index)
+        {
+            return Math.Max(0, GetLineFromCharIndex(Math.Max(start[index], end[index] - 1)) - LineAt(index));
+        }
+
+        public int ScrollInset { get { return Math.Max(1, ClientSize.Height / Font.Height / 3); } }
+
+        public void Mark(int from, int to)
+        {
+            if (first == from && last == to) return;
+            int scroll = TopLine, pos = SelectionStart, length = SelectionLength;
+            SendMessage(Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+            try
+            {
+                if (first >= 0)
+                {
+                    Select(start[first], end[last] - start[first]);
+                    SelectionBackColor = Background;
+                }
+                first = from;
+                last = to;
+                Select(start[first], end[last] - start[first]);
+                SelectionBackColor = Color.FromArgb(42, 67, 80);
+                Select(pos, length);
+                TopLine = scroll;
+                heading.Text = name + "     " + (first + 1) + (last == first ? "" : "–" + (last + 1)) + " / " + start.Length;
+            }
+            finally
+            {
+                SendMessage(Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
+                Invalidate();
+            }
+        }
     }
 
-    private static void AddPane(Panel pane, string label, string text, Color color, int size)
+    private sealed class Reader : Form
     {
-        pane.BackColor = Background;
-        pane.Padding = new Padding(Px(16), Px(12), Px(12), Px(14));
-        pane.Controls.Add(new RichTextBox
+        private readonly StreamWriter output;
+        private readonly Pane original;
+        private readonly Pane translated;
+        private readonly RichTextBox detail;
+        private readonly Button query, back;
+        private readonly string provider;
+        private readonly string help;
+        private bool syncing, ready;
+        private int version, originalTop, translatedTop;
+        private string word;
+
+        public Reader(Rectangle work, string caption, string translation, StreamReader input, StreamWriter output, int count)
         {
-            Dock = DockStyle.Fill,
-            ReadOnly = true,
-            DetectUrls = false,
-            BorderStyle = BorderStyle.None,
-            BackColor = Background,
-            ForeColor = color,
-            Font = Face(size),
-            ScrollBars = RichTextBoxScrollBars.Vertical,
-            Text = text
-        });
-        pane.Controls.Add(new Label
+            this.output = output;
+            string source = Decode(input.ReadLine());
+            provider = Decode(input.ReadLine());
+            int width = Math.Min(work.Width - Px(32), Px(535));
+            int height = Math.Min(work.Height - Px(48), Px(824));
+            Text = String.IsNullOrWhiteSpace(caption) ? "LuxTranslate" : "LuxTranslate  ·  " + caption;
+            ShowIcon = false;
+            KeyPreview = true;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            MinimumSize = new Size(Px(355), Px(450));
+            Bounds = new Rectangle(work.Right - width - Px(16), work.Top + (work.Height - height) / 2, width, height);
+            BackColor = Background;
+
+            SplitContainer split = new SplitContainer
+            {
+                Orientation = Orientation.Horizontal,
+                Size = ClientSize,
+                Dock = DockStyle.Fill,
+                BackColor = Color.FromArgb(54, 68, 85),
+                SplitterWidth = Px(5),
+                Panel1MinSize = Px(90),
+                Panel2MinSize = Px(90)
+            };
+            translated = new Pane(split.Panel1, Local("译文", "Translation"), translation, Ink, 18, count);
+            original = new Pane(split.Panel2, Local("原文", "Original"), source, Color.FromArgb(213, 223, 235), 16, count);
+            for (int i = 0; i < count; i++)
+            {
+                string[] range = input.ReadLine().Split(' ');
+                original.Group(i, int.Parse(range[0]), int.Parse(range[1]));
+                translated.Group(i, int.Parse(range[2]), int.Parse(range[3]));
+            }
+
+            // 预留查词区：选择、查询、返回均不改变正文高度，不把长文送回顶部。
+            Panel footer = new Panel
+            {
+                Dock = DockStyle.Bottom, Height = Px(provider == "" ? 60 : 152),
+                BackColor = Color.FromArgb(31, 42, 58), Padding = new Padding(Px(15), Px(10), Px(15), Px(10))
+            };
+            help = provider == "" ? Local("本地对照 · 点任一侧定位对应段落", "Local view · Click either pane to match passages")
+                : Local("点原文中的词，或拖选短语。确认词和原句后再发送。", "Click a word or select a phrase in the original. Review the sentence before sending.");
+            detail = new RichTextBox
+            {
+                Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, DetectUrls = false, ReadOnly = true,
+                Font = Face(15), ForeColor = Ink, BackColor = footer.BackColor, ScrollBars = RichTextBoxScrollBars.Vertical, Text = help
+            };
+            Panel actions = new Panel { Dock = DockStyle.Bottom, Height = Px(36), Visible = provider != "" };
+            query = ActionButton(provider + Local(" · 发送所选词和本句查词", " · Send word & sentence"), DockStyle.Fill);
+            back = ActionButton(Local("返回 · Esc", "Back · Esc"), DockStyle.Right);
+            query.Click += delegate
+            {
+                query.Enabled = false;
+                detail.Text = word + Local("  ·  查询中…", "  ·  Looking up…");
+                output.WriteLine("query " + version);
+            };
+            back.Click += delegate { ReturnToReading(); };
+            actions.Controls.Add(query);
+            actions.Controls.Add(back);
+            footer.Controls.Add(detail);
+            footer.Controls.Add(actions);
+            Controls.Add(split);
+            Controls.Add(footer);
+            split.SplitterDistance = (ClientSize.Height - footer.Height) / 2;
+            Shown += delegate
+            {
+                original.Mark(0, 0);
+                translated.Mark(0, 0);
+                ready = true;
+            };
+            Bind(translated, original);
+            Bind(original, translated);
+        }
+
+        private static Button ActionButton(string text, DockStyle dock)
         {
-            Text = label,
-            ForeColor = Mint,
-            Font = Face(14),
-            Dock = DockStyle.Top,
-            Height = Px(31)
-        });
+            Button button = new Button
+            {
+                Text = text, UseMnemonic = false, AutoEllipsis = true, Dock = dock, Width = Px(108),
+                ForeColor = dock == DockStyle.Fill ? Mint : Ink, BackColor = Color.FromArgb(43, 62, 80),
+                Font = Face(13), FlatStyle = FlatStyle.Flat, Enabled = false
+            };
+            button.FlatAppearance.BorderSize = 0;
+            return button;
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData != Keys.Escape) return base.ProcessCmdKey(ref msg, keyData);
+            if (back.Enabled) ReturnToReading();
+            else Close();
+            return true;
+        }
+
+        private void Bind(Pane here, Pane other)
+        {
+            here.MouseUp += delegate(object sender, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left) return;
+                int index = here.SelectionLength > 0 ? here.SelectionStart : here.GetCharIndexFromPosition(e.Location);
+                FocusRange(here, other, index, true);
+            };
+            here.KeyUp += delegate(object sender, KeyEventArgs e)
+            {
+                if ((int)e.KeyCode >= (int)Keys.PageUp && (int)e.KeyCode <= (int)Keys.Down)
+                    FocusRange(here, other, here.SelectionStart, false);
+            };
+            here.VScroll += delegate
+            {
+                if (!ready || syncing) return;
+                syncing = true;
+                try
+                {
+                    int anchor = here.GetCharIndexFromPosition(new Point(1, here.ClientSize.Height / 3));
+                    int index = here.Locate(anchor);
+                    int span = here.LineSpan(index);
+                    double progress = span == 0 ? 0 : (double)(here.GetLineFromCharIndex(anchor) - here.LineAt(index)) / span;
+                    here.Mark(index, index);
+                    other.Mark(index, index);
+                    other.TopLine = other.LineAt(index) + (int)Math.Round(progress * other.LineSpan(index)) - other.ScrollInset;
+                }
+                finally { syncing = false; }
+            };
+        }
+
+        private void FocusRange(Pane here, Pane other, int index, bool click)
+        {
+            if (!ready || syncing) return;
+            syncing = true;
+            try
+            {
+                int length = here.SelectionLength;
+                int first = here.Locate(index), last = here.Locate(index + Math.Max(0, length - 1));
+                here.Mark(first, last);
+                other.Mark(first, last);
+                other.TopLine = other.LineAt(first) - other.ScrollInset;
+                if (provider == "") return;
+                ResetChoice();
+                if (here != original || first != last || (!click && length == 0)) return;
+                originalTop = original.TopLine;
+                translatedTop = translated.TopLine;
+                back.Enabled = true;
+                output.WriteLine("pick " + version + " " + first + " " + index + " " + length);
+            }
+            finally { syncing = false; }
+        }
+
+        private void ResetChoice()
+        {
+            version++;
+            if (back.Enabled) output.WriteLine("reset");
+            back.Enabled = query.Enabled = false;
+            detail.Text = help;
+        }
+
+        private void ReturnToReading()
+        {
+            syncing = true;
+            try
+            {
+                ResetChoice();
+                original.Focus();
+                original.Select(original.SelectionStart, 0);
+                int index = original.Locate(original.SelectionStart);
+                original.Mark(index, index);
+                translated.Mark(index, index);
+                original.TopLine = originalTop;
+                translated.TopLine = translatedTop;
+            }
+            finally { syncing = false; }
+        }
+
+        public void Receive(string line)
+        {
+            string[] fields = line.Split(' ');
+            if (int.Parse(fields[1]) != version || !back.Enabled) return;
+            switch (fields[0])
+            {
+                case "pick":
+                    int offset = int.Parse(fields[2]), length = int.Parse(fields[3]), start = int.Parse(fields[4]);
+                    string sentence = Decode(fields[5]);
+                    word = sentence.Substring(start, length);
+                    syncing = true;
+                    try
+                    {
+                        original.Select(offset, length);
+                        original.TopLine = originalTop;
+                    }
+                    finally { syncing = false; }
+                    detail.Text = word + "   ·   " + sentence;
+                    detail.Select(detail.TextLength - sentence.Length + start, length);
+                    detail.SelectionColor = Mint;
+                    detail.SelectionBackColor = Color.FromArgb(45, 80, 87);
+                    detail.ScrollToCaret();
+                    detail.Select(detail.SelectionStart, 0);
+                    query.Enabled = true;
+                    break;
+                case "skip":
+                    detail.Text = Local("仅本地对照 · 请在非代码原句中选词或短语。", "Local match only · Choose a word or short phrase within a non-code sentence.");
+                    break;
+                case "answer":
+                    detail.Text = word + "   ·   " + provider + "\n" + Decode(fields[2]);
+                    break;
+                case "error":
+                    detail.Text = word + Local("   ·   查询失败，保留原译。可重新选择后再试。", "   ·   Lookup failed. Original translation kept. Select again to retry.");
+                    break;
+            }
+        }
     }
 }

@@ -103,6 +103,8 @@ export interface LanguageDirection {
 }
 
 export interface TranslationOptions {
+  purpose?: "reading" | "context" | "word" | "continuation"
+  wordOffset?: number
   references?: string[]
   terms?: Array<{ source: string; target: string; note?: string }>
   task?: "translate" | "review" | "explain" | "word" | "write"

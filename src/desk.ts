@@ -6,7 +6,8 @@ import { UI, row, brief, plain, textField, choice } from "./ui"
 import { speakText } from "./speech"
 import { TranslationOverlay } from "./overlay"
 import { LANGUAGE_CODES, LANGUAGE_LABEL, isValidLanguageCode, isLanguageModelProvider, supportsAnalysis, translateText, getMissingConfiguration, type LanguageCode } from "./translate"
-import { qualityNotes, matchTerms, wordChoices, copyableLocations } from "./text"
+import { qualityNotes, matchTerms, wordOccurrences, selectOccurrence, copyableLocations } from "./text"
+import { alternatives, identityNotice, itemParts } from "./meaning"
 import { termActions } from "./glossary"
 
 type Edit = {
@@ -101,7 +102,12 @@ export class Desk {
       units: edit.retry ? base.units.map(part => ({ ...part })) : prepare(r === undefined ? raw : raw.trim()),
       range: r,
       error: undefined,
-      fragment: undefined
+      fragment: undefined,
+      contextKind: edit.references !== undefined ? "context" : base.contextKind,
+      separate: edit.retry ? base.separate : undefined,
+      ambiguous: undefined,
+      alternative: undefined,
+      unchanged: false
     }
     if (!supports && (edit.references?.length || edit.term || edit.tone)) {
       return ui.notice(c, say("请选择支持上下文的模型翻译。", "Choose a model with context support."))
@@ -159,6 +165,21 @@ export class Desk {
       // 局部用过的参考或服务只属于这个范围，不得成为整篇或相邻句的默认值。
       Object.assign(proposal, base, { title: name, range: r, units: [...base.units.slice(0, r), unit, ...base.units.slice(r + (next ? 2 : 1))] })
     }
+    if (
+      !edit.retry &&
+      !edit.resume &&
+      !edit.useNewScope &&
+      !proposal.ambiguous &&
+      complete(base) &&
+      sourceOf(base) === sourceOf(proposal) &&
+      targetOf(base) === targetOf(proposal) &&
+      proposal.from === base.from &&
+      proposal.to === base.to
+    ) {
+      // 相同译文保留当前参考供继续精译，但不新增一条内容相同的历史候选。
+      proposal.unchanged = true
+      return this.repaint(c, id, d, proposal, r)
+    }
     if (!edit.retry) {
       // 保留首译、当前采用和撤回链；连续微调不无限复制整篇正文。
       if (d.editions.length >= 24) {
@@ -188,7 +209,7 @@ export class Desk {
 
   private async capture(c: Context, d: Entry, e: Edition, r?: number) {
     const api = this.ui.api as UI["api"] & {
-      GetPluginInfo?: (c: Context, args: { PluginId: string }) => Promise<{ Installed: boolean; Enabled: boolean; Ready?: boolean; TriggerKeywords?: string[] }>
+      GetPluginInfo?: (c: Context, args: { PluginId: string }) => Promise<{ Installed: boolean; Enabled: boolean; Ready?: boolean; Version?: string; TriggerKeywords?: string[] }>
     }
     const info = await api.GetPluginInfo?.(c, { PluginId: "76d3be7c-7f4d-4a9d-9f8a-1e8d4c6b5a2f" })
     const keyword = info?.TriggerKeywords?.find(k => k.toLowerCase() === "ocr") || info?.TriggerKeywords?.[0]
@@ -196,10 +217,13 @@ export class Desk {
       return this.ui.notice(c, this.say("Screenshot OCR 不可用，可按 Ctrl+G 粘贴参考。", "Screenshot OCR unavailable. Paste context via Ctrl+G."))
     }
     if (this.signal.aborted) return
-    // 始终由独立 OCR 插件完成框选。旧版以普通 tr 文字返回，不能可靠推断来源，必须明示确认。
-    this.book.capture(d, e, r)
+    const version = /^(\d+)\.(\d+)\.(\d+)$/.exec(info.Version || "")
+    const enhanced = version && (+version[1] > 2 || (+version[1] === 2 && (+version[2] > 6 || (+version[2] === 6 && +version[3] >= 1))))
+    const token = this.book.capture(d, e, r)
     try {
-      await api.ChangeQuery(c, { QueryType: "input", QueryText: keyword + " tr --run" })
+      // 旧 OCR 无法区分参考与普通正文，仍可框选查看，显式 /attach 粘贴，绝不截获下次 tr。
+      if (!enhanced) await this.ui.notice(c, this.say("旧版 OCR：复制参考后输入 tr /attach 粘贴。", "Legacy OCR: copy the reference, then paste it in tr /attach."))
+      await api.ChangeQuery(c, { QueryType: "input", QueryText: keyword + (enhanced ? " tr --lux-ref=" + token + " --run" : " capture --run") })
     } catch (error) {
       this.book.cancelCapture()
       throw error
@@ -243,7 +267,14 @@ export class Desk {
       book.cancelCapture()
       await ui.go(ctx, "/entry " + entry.id)
     })
-    const options: ResultAction[] = text ? [ui.action(say("以此为参考重译", "Revise with this reference"), confirm(model.id, text), true), fill, cancel] : [fill, cancel]
+    const options: ResultAction[] = text
+      ? [
+          ui.action(say("以此为参考重译", "Revise with this reference"), confirm(model.id, text), true),
+          ...(model.id !== "index35" ? [ui.action(say("仅发原文及参考给哔哩哔哩 35B 精译", "Refine with reference via Bilibili 35B"), confirm("index35", text), false, true, "ctrl+j")] : []),
+          fill,
+          cancel
+        ]
+      : [fill, cancel]
     const result = [row(title, site(model) + " · " + say("回车后才发送", "Press Enter to send"), preview, options, 1000)]
     if (text)
       result.push(
@@ -267,7 +298,7 @@ export class Desk {
     return result
   }
 
-  private async analyze(c: Context, id: string, d: Entry, e: Edition, r: number | undefined, service: string, task: "word" | "review" | "explain", word: string, reference: string) {
+  private async analyze(c: Context, id: string, d: Entry, e: Edition, r: number | undefined, service: string, task: "word" | "review" | "explain", word: string, reference: string, start?: number) {
     const { ui, say } = this
     const p = this.sources.find(item => item.id === service)
     if (!p || this.signal.aborted) return
@@ -275,12 +306,14 @@ export class Desk {
     const reading = scopeOf(e, r)
     const fallback = task === "word" && !supportsAnalysis(p.provider)
     const target = task === "word" ? word.trim() : pair.source
-    if (!target || (task === "word" && !pair.source.toLocaleLowerCase().includes(target.toLocaleLowerCase()))) return ui.notice(c, say("请选取原文里的词", "Choose a word from the source"))
+    const occurrence = task === "word" ? selectOccurrence(pair.source, start ?? -1, target) : undefined
+    if (!target || (task === "word" && (!occurrence || occurrence.sentence.length > 4096)))
+      return ui.notice(c, say("请选择该处原词或同一句内的短语，不含代码和占位符", "Choose the occurrence or a phrase within one sentence, without code or markers"))
     const current = this.revision(id)
     const back = ui.action(say("返回译文", "Back to translation"), ctx => this.repaint(ctx, id, d, e, r))
     const title = say("结合所选内容查询…", "Looking up the selected text…")
     if (!(await ui.update(c, id, this.pending(title, target, site(p)))) || !current()) return
-    const refs = task === "word" ? [this.sentence(pair.source, target)] : reference.trim() ? [reference] : []
+    const refs = occurrence ? [occurrence.sentence] : reference.trim() ? [reference] : []
     try {
       const out = await translateText(p.provider, {
         text: target,
@@ -289,6 +322,8 @@ export class Desk {
         options: {
           signal: this.signal,
           task: fallback ? "translate" : task,
+          purpose: occurrence ? "word" : undefined,
+          wordOffset: occurrence?.offset,
           references: refs,
           candidate: task === "review" ? pair.text : undefined
         }
@@ -297,17 +332,42 @@ export class Desk {
       const answer = out.translatedText
       const actions = [ui.copy(answer, say("复制查询结果", "Copy answer"), true), back]
       if (task === "word" && process.platform === "win32") actions.push(ui.action(say("朗读原词", "Read word aloud"), () => speakText(target, reading.from)))
-      await ui.update(c, id, row(answer, site(p) + " · " + (fallback ? say("句中译法", "In context") : say("按需解读", "Analysis")), answer + "\n\n" + target, actions))
+      await ui.update(c, id, row(answer, site(p) + " · " + (fallback ? say("句中译法", "In context") : say("按需解读", "Analysis")), answer + "\n\n" + (occurrence?.sentence || target), actions))
     } catch (error) {
       if (current()) await ui.update(c, id, row(describeFailure(error, say), p.name, target, [back]))
     }
   }
 
-  private sentence(source: string, word: string) {
-    const segmenter = new Intl.Segmenter("und", { granularity: "sentence" })
-    const offset = source.toLowerCase().indexOf(word.toLowerCase())
-    const part = segmenter.segment(source).containing(offset)
-    return part && part.index + part.segment.length >= offset + word.length ? part.segment.trim() : word
+  private async openReader(c: Context, e: Edition, r: number | undefined, meta: string) {
+    const { ui, say, settings } = this
+    const pair = selected(e, r)
+    const service = this.sources.find(p => p.id === "index9")
+    const segments =
+      r === undefined ? e.units.map(u => ({ source: u.before + u.source, translation: u.before + u.text, fixed: u.fixed })) : [{ source: pair.source, translation: pair.text, fixed: e.units[r].fixed }]
+    // 阅读窗可独立于当前查询继续使用。点击只是本地定位，按带接收方的按钮才发送该词和该句。
+    const ok = await this.overlay.read(pair.source, pair.text, meta, {
+      segments,
+      provider: service ? site(service) : undefined,
+      lookup: service
+        ? async (word, sentence, signal, start, segmentIndex) => {
+            const scope = scopeOf(e, r ?? segmentIndex)
+            if (signal.aborted || sentence.slice(start, start + word.length) !== word) throw new Error("Invalid selection")
+            try {
+              const response = await translateText(service.provider, {
+                text: word,
+                direction: fixedDirection(scope.from, scope.to),
+                settings: settingsForSource(settings, service),
+                options: { task: "translate", purpose: "word", wordOffset: start, references: [sentence], signal }
+              })
+              return response.translatedText
+            } catch (error) {
+              if (signal.aborted) throw error
+              return describeFailure(error, say)
+            }
+          }
+        : undefined
+    })
+    if (!ok) await ui.notice(c, say("无法打开对照窗", "Could not open the reader"))
   }
 
   private studyActions(d: Entry, e: Edition, r?: number): ResultAction[] {
@@ -315,18 +375,20 @@ export class Desk {
     const p = selected(e, r)
     const models = this.sources.filter(item => supportsAnalysis(item.provider) && !getMissingConfiguration(item.provider, settingsForSource(this.settings, item)))
     const actions: ResultAction[] = []
-    const words = wordChoices(p.source)
+    const words = wordOccurrences(p.source)
+    const labels = words.slice(0, 160).map((hit): [string, string] => {
+      const { word, start, sentence, offset } = hit
+      const before = sentence.slice(Math.max(0, offset - 20), offset)
+      const after = sentence.slice(offset + word.length, offset + word.length + 24)
+      return ["at:" + start, word + " · " + before + "【" + word + "】" + after]
+    })
     if (words.length) {
       const wordSources = [...this.sources.filter(item => item.id === "index9" || item.id === "index35"), ...models]
       actions.push(
         ui.form(
           say("查词 · 只发送所选词和本句", "Look up · Send word & sentence"),
           [
-            choice(
-              "word",
-              say("原词", "Word"),
-              words.slice(0, 120).map(w => [w, w])
-            ),
+            choice("word", say("选择原词所在位置", "Select an occurrence"), labels),
             textField("phrase", say("或选原文短语", "Or type a phrase from the source")),
             choice(
               "provider",
@@ -334,7 +396,19 @@ export class Desk {
               wordSources.map(s => [s.id, site(s)])
             )
           ],
-          (c, id, v) => this.analyze(c, id, d, e, r, v.provider, "word", v.phrase || v.word, "")
+          (c, id, v) => {
+            const hit = words.find(w => "at:" + w.start === v.word)
+            const phrase = v.phrase?.trim()
+            if (!phrase && hit) return this.analyze(c, id, d, e, r, v.provider, "word", hit.word, "", hit.start)
+            if (!phrase) return ui.notice(c, say("请选择原词", "Choose a word"))
+            let at = p.source.indexOf(phrase)
+            if (at >= 0 && at !== p.source.lastIndexOf(phrase)) {
+              const near = hit ? p.source.lastIndexOf(phrase, hit.start) : -1
+              if (!hit || near < 0 || near + phrase.length <= hit.start) return ui.notice(c, say("短语出现多次，请先选中该处的一个词", "Select a word within the intended occurrence"))
+              at = near
+            }
+            return this.analyze(c, id, d, e, r, v.provider, "word", phrase, "", at)
+          }
         )
       )
     }
@@ -372,12 +446,18 @@ export class Desk {
     if (!pair) return row(say("选段已变更", "Selection changed"))
     const isDone = complete(e)
     const active = d.editions[d.active]
-    const candidate = !!active && e !== active
+    const stored = e.unchanged ? d.editions.find(item => sourceOf(item) === sourceOf(e) && targetOf(item) === targetOf(e)) : e
+    const candidate = !!active && !!stored && stored !== active
     const text = pair.text
     const raw = pair.source
     const focus = scopeOf(e, r)
     const meta = info(focus) + (r === undefined && e.range !== undefined ? " · " + e.title : "")
     const notes = isDone ? qualityNotes(raw, text, ui.zh) : []
+    const identity = isDone ? identityNotice(raw, text, focus.from, focus.to, say) : ""
+    if (e.unchanged) notes.unshift(say("译文未变化 · 已保留当前参考", "Same translation · Reference retained here"))
+    else if (identity) notes.unshift(identity)
+    else if (isDone && !focus.references.length && !focus.terms.length && itemParts(raw) && /[/／]/.test(text)) notes.unshift(say("用途待定 · Ctrl+G 补说明", "Context missing · Ctrl+G to clarify"))
+    const interpretations = r === undefined ? alternatives(e, text, say) : ""
     const detail = [
       e.error,
       e.error && e.units.some(u => u.pending) ? say("从此处继续：", "Resume at: ") + brief(e.units.find(u => u.pending)!.source, 34) : "",
@@ -393,7 +473,7 @@ export class Desk {
     const originalLabel = say("原文", "Source")
     const old = candidate ? (r === undefined ? targetOf(active) : active?.units[r]?.text) : ""
     const preview = [
-      e.error ? hint(say("仅已完成部分", "Completed part only"), partsText(e)) : text,
+      e.error ? hint(say("仅已完成部分", "Completed part only"), partsText(e)) : interpretations || text,
       e.fragment ? hint(say("中断片段 · 未采纳", "Incomplete · not applied"), e.fragment) : "",
       hint(say("当前采用", "Current translation"), old || ""),
       notes.join("\n"),
@@ -428,17 +508,20 @@ export class Desk {
       actions.push(ui.action(say("继续 · 只翻未完成的部分", "Resume unfinished parts"), change({ retry: true }), true))
       if (partsText(e).trim()) actions.push(ui.copy(partsText(e), say("仅复制已完成部分", "Copy completed parts only")))
     } else {
-      actions.push(ui.copy(text, r === undefined ? say("复制译文", "Copy translation") : say("复制此段", "Copy section"), true))
+      actions.push(ui.copy(text, interpretations ? say("复制独立句译文", "Copy standalone reading") : r === undefined ? say("复制译文", "Copy translation") : say("复制此段", "Copy section"), true))
+      if (interpretations && e.alternative) actions.push(ui.copy(e.alternative, say("复制接上句的完整译法", "Copy the continued reading")))
+      if (e.unchanged && !candidate) actions.push(back)
       if (candidate) {
         actions.push(
           ui.action(
             say("采用此版", "Use this version"),
             async (c, id) => {
               if (this.signal.aborted) return
-              book.choose(d, d.editions.indexOf(e))
+              if (!stored) return
+              book.choose(d, d.editions.indexOf(stored))
               await this.save(c, d)
               if (this.sectionPage && r !== undefined) await ui.api.RefreshQuery(c, { PreserveSelectedIndex: true })
-              else await this.repaint(c, id, d, e, r)
+              else await this.repaint(c, id, d, stored, r)
             },
             false,
             true,
@@ -447,18 +530,26 @@ export class Desk {
           back
         )
       }
-      if (!candidate && d.prior.length) {
+      if (!candidate && !e.unchanged && d.prior.length) {
         actions.push(
           ui.action(say("撤回上次采用", "Undo adoption"), async (c, id) => {
             if (this.signal.aborted || d.active !== d.editions.indexOf(e)) return
-            d.active = d.prior.pop() ?? 0
+            book.undo(d)
             await this.save(c, d)
             if (this.sectionPage && r !== undefined) await ui.api.RefreshQuery(c, { PreserveSelectedIndex: true })
             else await this.repaint(c, id, d, d.editions[d.active], r)
           })
         )
       }
-      actions.push(ui.action(say("精译此处 · 哔哩哔哩 35B", "Refine · Bilibili 35B"), change({ provider: "index35" }), false, true, "ctrl+j"))
+      actions.push(
+        ui.action(
+          focus.references.length ? say("带参考精译 · 哔哩哔哩 35B", "Refine with context · Bilibili 35B") : say("精译此处 · 哔哩哔哩 35B", "Refine · Bilibili 35B"),
+          change({ provider: "index35" }),
+          false,
+          true,
+          "ctrl+j"
+        )
+      )
       if (r === undefined && e.units.filter(u => u.source.trim()).length > 1) {
         actions.push(links(say("逐句对照 / 局部精译", "Compare & refine sections"), "sections"))
       }
@@ -483,6 +574,16 @@ export class Desk {
         "ctrl+g"
       )
     )
+    if (primary !== "index35")
+      actions.push(
+        ui.form(
+          say("带说明精译 · 只请求哔哩哔哩 35B", "Refine with a note · Only Bilibili 35B"),
+          [textField("reference", refLabel, focus.references.join("\n"), 4)],
+          (c, id, v) => this.revise(c, id, d, e, r, { provider: "index35", references: v.reference?.trim() ? [v.reference.trim()] : [] }),
+          false,
+          "ctrl+shift+g"
+        )
+      )
     actions.push(ui.action(say("再框一条作参考 · Screenshot OCR", "Capture a reference · Screenshot OCR"), ctx => this.capture(ctx, d, e, r)))
     const previous = book.recent.find(x => x.id !== d.id && x.editions[x.active])
     if (previous) {
@@ -589,14 +690,15 @@ export class Desk {
       if (process.platform === "win32") {
         actions.push(
           ui.action(say("固定阅读 · 原译对照", "Pin comparison window"), async c => {
-            if (!(await this.overlay.read(raw, text, meta))) await ui.notice(c, say("无法打开对照窗", "Could not open the reader"))
+            await this.openReader(c, e, r, meta)
           })
         )
         actions.push(
           ui.action(
             say("显示轻译条", "Show translation strip"),
             async c => {
-              if (!(await this.overlay.show(text, { position: settings.position, durationMs: settings.durationMs, caption: meta }))) await ui.notice(c, say("无法显示轻译条", "Could not show strip"))
+              if (!(await this.overlay.show(interpretations || text, { position: settings.position, durationMs: settings.durationMs, caption: meta, avoid: e.avoid, recall: settings.rememberRecent })))
+                await ui.notice(c, say("无法显示轻译条", "Could not show strip"))
             },
             false,
             false
@@ -646,7 +748,9 @@ export class Desk {
     if (d.editions.length > 1) actions.push(links(say("对照此任务的版本", "Compare versions"), "entry"))
     if (r !== undefined) actions.push(links(say("回到全文", "Full text"), "entry"))
     actions.push(ui.link(say("最近两次", "Recent translations"), "/recent"))
-    const caption = [candidate ? say("候选", "Alternative") : "", r !== undefined ? "§" + (r + 1) : "", isDone ? text : e.error || say("未完成", "Incomplete")].filter(Boolean).join(" · ")
+    const caption = [candidate ? say("候选", "Alternative") : "", r !== undefined ? "§" + (r + 1) : "", isDone ? interpretations || text : e.error || say("未完成", "Incomplete")]
+      .filter(Boolean)
+      .join(" · ")
     return row(caption, detail, preview, actions, score)
   }
 }

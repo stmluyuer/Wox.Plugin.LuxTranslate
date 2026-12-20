@@ -18,6 +18,15 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
   if (page === "literal") {
     return [go(t("按原文翻译，不当作命令", "Translate literally, not as a command"), "/text " + text, brief(text), text), go(t("查看可用指令", "Show commands"), "/help")]
   }
+  if (page === "hide") return [row(t("轻译条已关闭", "Strip closed"), "", "", [ui.link(t("上次译文", "Last translation"), "/last", true)])]
+  if (page === "expired" || (input.attachmentKey && b.attachment?.token !== input.attachmentKey)) {
+    return [
+      row(t("这次补框已过期或取消 · 未发送", "Reference expired or cancelled · not sent"), t("仍可复制识别文字", "Recognized text can still be copied"), text, [
+        ui.copy(text, t("复制参考", "Copy reference"), true)
+      ]),
+      home()
+    ]
+  }
   if (page === "attach") return desk.attachment(text)
   if (page === "terms") return glossaryPage(ui, b, text)
   if (page === "entry" || page === "sections" || page === "last") {
@@ -195,10 +204,10 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
     ]
   }
   const rows: Result[] = []
-  const help = t("直接输入正文，回车复制。Alt+J 精译、补上下文、改原文或换源。", "Type text and press Enter to copy. Alt+J for revisions, context and providers.")
+  const help = t("回车复制 · Ctrl+G 补说明 · Ctrl+J 精译 · Ctrl+Shift+G 带说明精译 · Alt+J 更多", "Enter to copy · Ctrl+G context · Ctrl+J refine · Ctrl+Shift+G refine with context · Alt+J more")
   const guide =
     t("读外语", "Read") +
-    "    /read · /once · /bar · /ocr\n" +
+    "    /read · /once · /bar · /hide · /ocr\n" +
     t("精译", "Refine") +
     "    /pro · /9 · /ja:zh\n" +
     t("表达", "Write") +
@@ -210,6 +219,18 @@ export async function pages(c: Context, ui: UI, catalog: Catalog, b: Notebook, s
       "Try tr /pro /ja:zh 手紙\nQuick query: tr /bar {wox:selected_text}\nOCR prefix: tr /bar /ocr\n/read controls context; /once translates independently."
     )
   rows.push(row(t("输入文字，立即翻译", "Type to translate"), help, guide, [ui.link(t("单次翻译", "Translate once"), "/once ", true), ui.link(t("管理发送范围", "Manage sharing"), "/access")]))
+  if (s.visibleProviders.length > 1)
+    rows.unshift(
+      row(
+        t("当前多源筛选：" + s.visibleProviders.length + " 项", "Current filter: " + s.visibleProviders.length + " providers"),
+        t("本次只用 9B · 不改筛选", "9B for one query · keep your filter"),
+        translationSources(s)
+          .filter(p => s.visibleProviders.includes(p.id))
+          .map(site)
+          .join("\n"),
+        [ui.link(t("单次 9B", "9B once"), "/9 /text ", true), ui.link(t("管理来源", "Providers"), "/access")]
+      )
+    )
   if (b.attachment) rows.push(go(t("待补上下文 · 查看或取消", "Pending reference · Review or cancel"), "/attach"))
   if (b.reading) rows.push(go(t("连读中 · 管理前文与结束", "Reading · Context & stop"), "/read", b.reading.label))
   if (entries.length || b.archive.length) rows.push(go(t("上一次翻译", "Last translation"), "/last", brief(sourceOf((entries[0] || b.archive[0]).editions[(entries[0] || b.archive[0]).active]))))

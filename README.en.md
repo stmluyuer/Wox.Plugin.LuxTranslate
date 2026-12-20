@@ -7,10 +7,10 @@ A lightweight online translator for [Wox](https://github.com/Wox-launcher/Wox). 
 ## First translation
 
 1. Try `tr Bolt ×20`. Before the first request, confirm the text recipient, choose another service or cancel. The default is Bilibili **Index-Translate-9B**, without a personal API key or model download.
-2. Press **Enter** to copy a finished translation. Press **Ctrl+G** to add `Ammo for crossbows.` as context. Only the selected source is retranslated; the reference is not part of the output.
+2. Press **Enter** to copy a finished translation. Press **Ctrl+G** to add `Ammo for crossbows.` as context. Only the selected source is retranslated; the reference is not part of the output. **Ctrl+Shift+G** sends the source and note directly to 35B in one request.
 3. **Ctrl+J** requests a separate **Index-Translate-35B-A3B** translation of the selected source. **Ctrl+Enter** adopts the alternative. You can undo adoption; the default provider stays the same.
 
-Open more actions with **Alt+J** on Windows to correct the source, adjust the direction or tone, look up a word in context, specify a name or pin a comparison window. For longer texts, use the section view to revise one passage. If sentence boundaries do not match, larger units stay together. Interrupted translations can resume from unfinished sections.
+Open more actions with **Alt+J** on Windows to correct the source, adjust the direction or tone, look up a word in context, specify a name or pin a comparison window. In the pinned reader, click either side to highlight matching passages. Click or select source text to preview a word or phrase. Only pressing the labelled provider button sends that selection and its sentence. For longer texts, use the section view to revise one passage. If sentence boundaries do not match, larger units stay together. Interrupted translations can resume from unfinished sections.
 
 ## Queries
 
@@ -27,18 +27,18 @@ Open more actions with **Alt+J** on Windows to correct the source, adjust the di
 | `tr /access` | Revoke text permissions or reset the provider filter |
 | `tr /help` | Show shortcuts and examples |
 
-Typed input uses the Wox interface language and paired language for automatic direction. Selections and explicit OCR input default to the reading language. Set a fixed direction in settings or override it with `/en:zh` or `/:ja`. Select multiple providers explicitly with **Ctrl+F**; an empty filter uses the default. Previous provider selections are labelled in settings, not silently enabled.
+Typed input uses the Wox interface language and paired language for automatic direction. Selections and explicit OCR input default to the reading language. Set a fixed direction in settings or override it with `/en:zh` or `/:ja`. Select multiple providers explicitly with **Ctrl+F**; an empty filter uses the default. Saved multi-provider selections take precedence. On the first multi-provider prompt, press **Ctrl+9** to send only the current source to 9B without changing the filter. Use `tr /9 /read text` to read with 9B.
 
 ## Selection, screenshots and the strip
 
-- A Wox quick query can use `tr {wox:selected_text}`. After granting text access, use the silent query `tr /bar /text {wox:selected_text}` for a non-focusing strip. The strip and pinned reader use built-in Windows components on demand. Adjust position and duration in settings. `tr /last` opens the same result in the panel.
-- **Screenshot OCR is independent.** Existing `ocr tr` bindings work. When OCR supplies plain `tr` plus text, the plugin cannot reliably identify the input as a screenshot. Set the OCR destination prefix to `tr /ocr` to mark reading input or `tr /bar /ocr` for the strip. OCR itself may still bring Wox forward.
-- Choose **Capture a reference** on a translation to invoke Screenshot OCR. On return, confirm the source and reference before sending, or translate the new text separately. The pending reference expires after 90 seconds. Cancel via `tr /attach` or bypass with `/once`. There is no clipboard watcher.
+- A Wox quick query can use `tr {wox:selected_text}`. After granting text access, use the silent query `tr /bar /text {wox:selected_text}` for a non-focusing strip. The strip and pinned reader use built-in Windows components on demand. Adjust position and duration in settings. `tr /last` opens the same result in the panel. `tr /hide` closes the strip.
+- **Screenshot OCR is independent.** Existing `ocr tr` bindings work. Compatible builds can identify recognized text and pass reliable selection bounds from its built-in selector. The strip avoids that area when possible. Without bounds it uses the usual position. No image or file path is passed. On Windows, automatic mode prefers the strip for a single provider and the panel for comparisons. The screenshot display setting overrides this.
+- Choose **Capture a reference** to request one matching capture. Review the reference within 90 seconds before sending, refine with 35B, cancel or translate separately. Ordinary input is never intercepted. There is no clipboard watcher. Older combinations still use plain text. For older OCR, use `tr /ocr` to signal reading input or paste a captured reference into `tr /attach`.
 - **Direct image translation is separate.** Paste or drop a PNG, JPEG or WebP image up to 5 MiB into Wox. Select a compatible recipient and language. Submitting sends the full image. Text authorization does not authorize images.
 
 ## Context, storage and providers
 
-Ordinary translations do not include previous results. Continuous reading can include up to two previous sources. Remove one, start a new passage or end the session. A detected change of application or an idle interval pauses context. Switching tabs in the same window is not always detectable; use `/once` for unrelated text.
+Ordinary translations do not include previous results. Continuous reading can include up to two previous sources. Remove one, start a new passage or end the session. Adopting or undoing a source correction updates any active reference to that entry. When a continuation could reverse the meaning, both readings can be displayed and copied separately without changing the earlier result. A detected change of application or an idle interval pauses context. Switching tabs in the same window is not always detectable; use `/once` for unrelated text.
 
 Apply terminology once, for the current reading session or in a named glossary. Only matching terms and usage notes from an enabled glossary accompany requests to a compatible model. The last two temporary entries can be disabled. Long-term local history is off for new installations and stores source texts and translations when enabled. Reopening a result does not resend it. Legacy history is shown separately and is not used as context.
 

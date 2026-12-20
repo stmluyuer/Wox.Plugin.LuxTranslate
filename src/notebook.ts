@@ -34,6 +34,13 @@ export interface Edition {
   range?: number
   paused?: boolean
   continuous?: boolean
+  contextKind?: "reading" | "context"
+  alternative?: string
+  previousTarget?: string
+  ambiguous?: boolean
+  unchanged?: boolean
+  separate?: boolean
+  avoid?: { x: number; y: number; width: number; height: number }
 }
 export interface Entry {
   id: string
@@ -87,6 +94,7 @@ export interface Attachment {
   edition: Edition
   section?: number
   expires: number
+  token: string
 }
 
 export class Notebook {
@@ -94,9 +102,10 @@ export class Notebook {
   private expiry?: ReturnType<typeof setTimeout>
   capture(entry: Entry, edition: Edition, section?: number) {
     this.cancelCapture()
-    this.attachment = { entry, edition, section, expires: Date.now() + 90000 }
+    this.attachment = { entry, edition, section, token: randomUUID().replace(/-/g, ""), expires: Date.now() + 90000 }
     this.expiry = setTimeout(() => this.cancelCapture(), 90000)
     this.expiry.unref()
+    return this.attachment.token
   }
   cancelCapture() {
     clearTimeout(this.expiry)
@@ -191,8 +200,20 @@ export class Notebook {
   choose(d: Entry, index: number) {
     if (index >= 0 && index < d.editions.length && index !== d.active) {
       d.prior = [...d.prior.slice(-7), d.active]
-      d.active = index
+      this.activate(d, index)
     }
+  }
+  undo(d: Entry) {
+    const previous = d.prior.pop()
+    if (previous !== undefined) this.activate(d, previous)
+  }
+  private activate(d: Entry, index: number) {
+    const from = sourceOf(d.editions[d.active])
+    const to = sourceOf(d.editions[index])
+    d.active = index
+    // 只修正还在当前会话内的那一条，不能重新添加已移除的前文，也不能重新排序。
+    const line = this.reading?.lines.find(item => item.id === d.id)
+    if (line && from !== to) line.text = to
   }
   async remember(c: Context, d: Entry, s: Settings) {
     const limit = Math.min(500, s.historyLimit)
@@ -205,7 +226,17 @@ export class Notebook {
     for (const doc of items) {
       const entry = {
         ...doc,
-        editions: doc.editions.map(e => ({ ...e, references: [], terms: [], fragment: undefined, units: e.units.map(u => (u.scope ? { ...u, scope: { ...u.scope, references: [], terms: [] } } : u)) }))
+        editions: doc.editions.map(e => ({
+          ...e,
+          references: [],
+          terms: [],
+          fragment: undefined,
+          alternative: undefined,
+          previousTarget: undefined,
+          ambiguous: undefined,
+          avoid: undefined,
+          units: e.units.map(u => (u.scope ? { ...u, scope: { ...u.scope, references: [], terms: [] } } : u))
+        }))
       }
       const size = JSON.stringify(entry).length
       if (size > budget) continue

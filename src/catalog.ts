@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS, isValidLanguageCode, LanguageCode, normalizeProvider,
 
 export interface Settings extends PluginSettings {
   display: "panel" | "bar" | "copy"
+  ocrDisplay: "auto" | "panel" | "bar" | "copy"
   position: "cursor" | "top" | "bottom"
   durationMs: number
   rememberRecent: boolean
@@ -42,6 +43,7 @@ const KEYS = [
   "show_preview_details",
   "enable_speech_playback",
   "quick_display",
+  "ocr_display",
   "bar_position",
   "bar_duration_ms",
   "remember_recent"
@@ -251,6 +253,7 @@ export class Catalog {
       showPreviewDetails: values.show_preview_details !== "false",
       enableSpeechPlayback: values.enable_speech_playback === "true",
       historyLimit: Number.isSafeInteger(historyLimit) && historyLimit >= 0 ? historyLimit : 0,
+      ocrDisplay: values.ocr_display === "panel" || values.ocr_display === "bar" || values.ocr_display === "copy" ? values.ocr_display : "auto",
       display: values.quick_display === "copy" || values.quick_display === "bar" ? values.quick_display : "panel",
       position: values.bar_position === "top" || values.bar_position === "bottom" ? values.bar_position : "cursor",
       durationMs: milliseconds(values.bar_duration_ms, 5000, 0),

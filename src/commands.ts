@@ -2,7 +2,7 @@ import type { Input, Display } from "./ui"
 import type { LanguageCode } from "./translate"
 import { parseLanguageSpec } from "./translate"
 
-export type Page = "home" | "history" | "last" | "recent" | "terms" | "read" | "literal" | "access" | "sections" | "entry" | "start" | "stop" | "help" | "attach"
+export type Page = "home" | "history" | "last" | "recent" | "terms" | "read" | "literal" | "access" | "sections" | "entry" | "start" | "stop" | "help" | "attach" | "hide" | "expired"
 export interface RequestInput {
   text: string
   page?: Page
@@ -13,6 +13,8 @@ export interface RequestInput {
   display?: Display
   origin: "input" | "selection" | "ocr"
   explicit: boolean
+  attachmentKey?: string
+  avoid?: { x: number; y: number; width: number; height: number }
 }
 const commands: Record<string, Page> = {
   help: "help",
@@ -25,7 +27,8 @@ const commands: Record<string, Page> = {
   entry: "entry",
   start: "start",
   stop: "stop",
-  attach: "attach"
+  attach: "attach",
+  hide: "hide"
 }
 const providers: Record<string, string> = {
   quick: "index9",
@@ -54,6 +57,7 @@ export function inputOf(q: Input): RequestInput {
   let src = external === undefined ? q.Search || "" : data?.["luxtranslate.ocrOptions"] || ""
   if (external !== undefined && src && !src.startsWith("/")) src = "/" + src
   // /ocr、/text 和 -- 将剩余文字整体视为字面输入。手动源或方向可放在它们前面。
+  let literal = external !== undefined
   while (src.startsWith("/")) {
     const match = /^\/([^\s]+)(?:[ \t]|\r?\n|$)/.exec(src)
     if (!match) return { ...input, page: "literal", text: src }
@@ -62,9 +66,19 @@ export function inputOf(q: Input): RequestInput {
     if (owns(commands, command) && external === undefined) {
       return { ...input, page: commands[command], text: src.slice(match[0].length).trim(), explicit: true }
     }
-    if (command === "text" || command === "ocr") {
+    // 通知中的标识必须在字面原文之前；原文里的斜线、冒号、换行均不再解释。
+    if (command.startsWith("ref:") && external === undefined) {
+      const token = command.slice(4)
+      return { ...input, explicit: true, origin: "ocr", page: /^[0-9a-f]{32}$/.test(token) ? "attach" : "expired", attachmentKey: token, text: src.slice(match[0].length) }
+    }
+    if (command === "text" || command === "ocr" || command.startsWith("ocr:")) {
       input.explicit = true
-      if (command === "ocr") input.origin = "ocr"
+      literal = true
+      if (command !== "text") {
+        input.origin = "ocr"
+        const rect = /^ocr:(-?\d{1,7}),(-?\d{1,7}),(\d{1,6}),(\d{1,6})$/.exec(command)
+        if (rect && +rect[3] > 0 && +rect[4] > 0) input.avoid = { x: +rect[1], y: +rect[2], width: +rect[3], height: +rect[4] }
+      }
       src = src.slice(match[0].length)
       break
     }
@@ -80,7 +94,7 @@ export function inputOf(q: Input): RequestInput {
     input.explicit = true
     src = src.slice(match[0].length).trimStart()
   }
-  input.text = external ?? src.replace(/^--[ \t]/, "")
+  input.text = external ?? (literal ? src : src.replace(/^--[ \t]/, ""))
   if (!input.text.trim()) input.page = input.mode === "read" ? "read" : input.explicit ? "help" : "home"
   return input
 }
