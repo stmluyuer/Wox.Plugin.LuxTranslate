@@ -283,8 +283,10 @@ impl App {
             0.0
         };
         self.begin(c, plan, None)?;
-        // 结果已经推入。此处再返回初始快照，会覆盖已到达的进度和可用操作。
-        Ok(self.reply(Vec::new(), ratio, filters))
+        // Wox 收尾时只保留 QueryResponse 中的行。请求启动也可能同步失败，按当前行生成首帧。
+        let mut rows: Vec<_> = self.rows.drain().map(|(_, row)| row).collect();
+        rows.sort_by_key(|row| std::cmp::Reverse(row.score));
+        Ok(self.reply(rows, ratio, filters))
     }
 
     fn plan(&self, input: Input, pid: i64, changed: bool, silent: bool) -> Result<Plan, String> {

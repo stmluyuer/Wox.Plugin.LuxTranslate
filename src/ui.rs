@@ -99,6 +99,7 @@ pub enum Surface {
 pub struct Row {
     pub id: String,
     pub doc: String,
+    bound: bool,
     pub title: String,
     pub sub: String,
     pub score: i64,
@@ -113,6 +114,7 @@ impl Row {
         Self {
             id: format!("lux-{}", uid()),
             doc: uid(),
+            bound: false,
             title: title.into(),
             sub: sub.into(),
             score: 100,
@@ -172,6 +174,7 @@ impl Row {
         })
     }
     fn bind(&mut self, ctx: &Context, zh: bool) -> QueryResult {
+        self.bound = true;
         let actions = self
             .actions
             .iter()
@@ -237,25 +240,15 @@ impl App {
             .with_refinements(refinements)
             .with_layout(QueryLayout::default().preview_width_ratio(ratio))
     }
-    pub fn push(&mut self, rows: Vec<Row>) -> bool {
-        if rows.is_empty() {
-            return true;
-        }
-        let results: Vec<_> = rows.into_iter().map(|r| self.register(r)).collect();
-        let ids: Vec<_> = results.iter().map(|r| r.id.clone()).collect();
-        if WoxApi.push_results(&self.ctx, self.query.clone(), results) {
-            return true;
-        }
-        for id in ids {
-            if let Some(row) = self.rows.remove(&id) {
-                wox_plugin::callback::release_wox_view_event(&row.doc);
-            }
-        }
-        false
-    }
     pub fn replace(&mut self, mut row: Row) -> bool {
-        if !self.rows.contains_key(&row.id) {
+        let Some(current) = self.rows.get_mut(&row.id) else {
             return false;
+        };
+        // 首帧返回前宿主还没有该行，同步完成或失败的结果直接替换本地占位。
+        if !current.bound {
+            row.score = current.score;
+            *current = row;
+            return true;
         }
         // 网络回调的 Context 不属于原结果；动作与预览必须绑定原 session/query。
         let r = row.bind(&self.ctx, self.settings.zh);

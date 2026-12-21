@@ -181,6 +181,9 @@ pub fn ocr() -> Option<(String, bool)> {
         .split('.')
         .map(str::parse::<u32>)
         .collect::<Result<Vec<_>, _>>();
-    let enhanced = matches!(version.as_deref(), Ok([1, 1.., _] | [2, 9.., _] | [3.., _, _]));
+    let enhanced = matches!(
+        version.as_deref(),
+        Ok([1, 1..=u32::MAX, _] | [2, 9..=u32::MAX, _] | [3..=u32::MAX, _, _])
+    );
     Some((keyword.to_owned(), enhanced))
 }

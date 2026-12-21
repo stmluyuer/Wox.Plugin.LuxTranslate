@@ -8,7 +8,7 @@ use std::collections::HashSet;
 pub struct Batch {
     pub doc: Entry,
     pub rows: Vec<String>,
-    // PushResults 只能在原查询存活时增加行。用 (行 ID, 初始预览 ID) 认领尚未展示的段，
+    // 首批响应预留段落行。用 (行 ID, 初始预览 ID) 认领尚未展示的段，
     // 已开启修订或已采用的行不再由后来的网络事件改写。
     sections: Vec<(String, String)>,
     pub shot: bool,
@@ -206,12 +206,15 @@ impl App {
                     pending.push(row);
                 }
             }
-            if !self.push(pending) || c.is_canceled() {
+            if c.is_canceled() {
                 let msg = tr(zh, "查询已改变，未发送。", "Query changed. Not sent.");
                 if let Some(id) = existing {
                     self.replace(Row::new(msg, "").id(id).body(&plan.input.text));
                 }
                 return Err(msg.into());
+            }
+            for row in pending {
+                self.rows.insert(row.id.clone(), row);
             }
         }
         // 入场前只建占位行；所有目标都可显示后才能替换仍在后台执行的截图。
