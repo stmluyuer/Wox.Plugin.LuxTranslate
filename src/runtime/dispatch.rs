@@ -184,13 +184,18 @@ impl App {
             match &work.payload {
                 Payload::Passage { edition, .. } => {
                     let packets = pipeline::next(edition, p, zh, share.clamp(1, free))?;
+                    let jwt = if p.provider == "caiyun" && !packets.is_empty() {
+                        self.caiyun_token(c)?
+                    } else {
+                        String::new()
+                    };
                     for packet in packets {
-                        let (option, decoder) = engine::build(p, &settings, &packet.request)?;
+                        let (option, decoder) = engine::build(p, &settings, &packet.request, &jwt)?;
                         requests.push((option, decoder, Some(packet)));
                     }
                 }
                 Payload::One { request, .. } => {
-                    let (option, decoder) = engine::build(p, &settings, request)?;
+                    let (option, decoder) = engine::build(p, &settings, request, "")?;
                     requests.push((option, decoder, None));
                 }
             }
@@ -255,6 +260,26 @@ impl App {
         self.pending.insert(key, active);
     }
 
+    // 宿主不接受在网络回调里启动异步请求，登录若走异步便无法接着翻译，只能同步取得。
+    fn caiyun_token(&mut self, c: &Context) -> Result<String, String> {
+        // 留出半分钟，避免令牌在各段返回之前到期。
+        if let Some((jwt, _)) = self.caiyun.as_ref().filter(|(_, expires)| *expires > now() + 30_000) {
+            return Ok(jwt.clone());
+        }
+        let zh = self.settings.zh;
+        let reply = WoxApi.http_fetch(c, engine::caiyun_login());
+        if reply.err_code == HttpFetchErrorCode::Timeout {
+            return Err(pipeline::describe_failure("timeout", zh));
+        }
+        if !reply.success || !(200..300).contains(&reply.status_code) {
+            return Err(pipeline::describe_failure(&format!("HTTP {}", reply.status_code), zh));
+        }
+        let (jwt, expires) = engine::caiyun_token(&reply.body)
+            .ok_or_else(|| tr(zh, "彩云未返回登录令牌。", "Caiyun returned no sign-in token.").to_owned())?;
+        self.caiyun = Some((jwt.clone(), expires));
+        Ok(jwt)
+    }
+
     fn receive(&mut self, c: &Context, event: HttpRequestEvent) -> bool {
         let key = event.id.split('-').next().unwrap_or_default().to_owned();
         let Some(mut active) = self.pending.remove(&key) else {
@@ -306,6 +331,10 @@ impl App {
                 }
             }
         };
+        if result.is_err() && active.work.source.provider == "caiyun" {
+            // 令牌可能已提前失效，下次翻译重新登录。
+            self.caiyun = None;
+        }
         let part = active.parts.remove(at);
         self.settle(c, key, active, part, result);
         self.fill_slots(c);

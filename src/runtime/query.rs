@@ -436,13 +436,8 @@ impl App {
                 .key("ctrl+9"),
             );
         }
-        let sources: Vec<_> = self
-            .settings
-            .sources
-            .iter()
-            .filter(|p| !p.reserved())
-            .map(|p| (p.id.clone(), p.site.clone()))
-            .collect();
+        let sources: Vec<_> =
+            self.settings.sources.iter().map(|p| (p.id.clone(), p.site.clone())).collect();
         let a = plan.clone();
         options.push(Action::form(
             tr(zh, "换源 · 仅发正文", "Choose another · Text only"),
@@ -465,7 +460,7 @@ impl App {
         }
         let mut next = plan.clone();
         if let Some(key) = preferred {
-            let p = self.settings.source(key).filter(|p| !p.reserved()).ok_or_else(|| {
+            let p = self.settings.source(key).ok_or_else(|| {
                 tr(self.settings.zh, "请选择可用的翻译源", "Choose an available provider").to_owned()
             })?;
             next.lane = None;

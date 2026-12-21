@@ -182,13 +182,8 @@ impl App {
             .filter(|s| s.model())
             .map(|s| (s.id.clone(), s.site.clone()))
             .collect();
-        let all: Vec<_> = self
-            .settings
-            .sources
-            .iter()
-            .filter(|s| !s.reserved())
-            .map(|s| (s.id.clone(), s.site.clone()))
-            .collect();
+        let all: Vec<_> =
+            self.settings.sources.iter().map(|s| (s.id.clone(), s.site.clone())).collect();
         let primary = self.primary_model(scope);
         let mut next = basis.references.clone();
         if !basis.detail.is_empty() {
@@ -347,11 +342,7 @@ impl App {
             ));
         }
         let focus = f.clone();
-        let base = self
-            .settings
-            .source(&scope.owner)
-            .filter(|p| !p.reserved())
-            .map_or(primary.as_str(), |p| p.id.as_str());
+        let base = self.settings.source(&scope.owner).map_or(primary.as_str(), |p| p.id.as_str());
         out.push(Action::form(
             t("纠正原文 / 调整语气", "Edit source / tone"),
             vec![

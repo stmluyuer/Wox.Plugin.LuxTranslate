@@ -1,7 +1,9 @@
 mod decode;
+mod plain;
 mod prompt;
 
 pub use decode::Decoder;
+pub use plain::{caiyun_login, caiyun_token};
 
 use crate::domain::{tr, Request, Settings, Source};
 use serde_json::{json, Value};
@@ -17,12 +19,17 @@ fn field<'a>(p: &'a Source, key: &str) -> &'a str {
 
 // 授权展示和发送共用同一解析结果；展示时不带路径、查询参数或用户信息。
 fn endpoint(p: &Source) -> Result<Url, &'static str> {
-    if p.reserved() {
-        return Err("Service unavailable. / 此服务暂不可用。");
-    }
     let invalid = "Invalid model base URL. / 模型接口地址无效。";
-    if p.index() || p.provider == "deepl" {
-        return Url::parse(if p.index() { INDEX } else { DEEPL }).map_err(|_| invalid);
+    let fixed = match p.provider.as_str() {
+        "index9" | "index35" => INDEX,
+        "deepl" => DEEPL,
+        "microsoft" => plain::MICROSOFT,
+        "youdao" => plain::YOUDAO,
+        "caiyun" => plain::CAIYUN,
+        _ => "",
+    };
+    if !fixed.is_empty() {
+        return Url::parse(fixed).map_err(|_| invalid);
     }
     if !p.general() {
         return Err("Unsupported provider. / 不支持此翻译源。");
@@ -134,13 +141,6 @@ fn validate_model(p: &Source, zh: bool) -> Result<(), String> {
 }
 
 fn destination(p: &Source, s: &Settings) -> Result<Url, String> {
-    if p.reserved() {
-        return Err(format!(
-            "{} · {}",
-            p.name,
-            tr(s.zh, "此服务暂不可用，请改选翻译源。", "Service unavailable. Choose another provider.")
-        ));
-    }
     if p.general() && field(p, "baseUrl").is_empty() {
         return Err(tr(s.zh, "请填写模型接口地址。", "Enter a model base URL.").into());
     }
@@ -224,7 +224,13 @@ fn model_body(p: &Source, s: &Settings, r: &Request, analysis: bool) -> Result<V
     Ok(body)
 }
 
-pub fn build(p: &Source, s: &Settings, r: &Request) -> Result<(StartHttpRequestOption, Decoder), String> {
+// jwt 仅彩云使用，其他来源传空串。
+pub fn build(
+    p: &Source,
+    s: &Settings,
+    r: &Request,
+    jwt: &str,
+) -> Result<(StartHttpRequestOption, Decoder), String> {
     let url = destination(p, s)?;
     let analysis = !matches!(r.task.as_str(), "" | "translate" | "write");
     if analysis
@@ -250,23 +256,30 @@ pub fn build(p: &Source, s: &Settings, r: &Request) -> Result<(StartHttpRequestO
     } else if r.text.trim().is_empty() {
         return Err(tr(s.zh, "原文不能为空。", "Source cannot be empty.").into());
     }
+    if !p.model() && (!r.references.is_empty() || !r.terms.is_empty() || !r.tone.is_empty()) {
+        return Err(tr(
+            s.zh,
+            "使用参考、术语或语气时请选择模型翻译。",
+            "Choose a model for context, terminology or tone.",
+        )
+        .into());
+    }
     let decoder = Decoder::new(p, s, r);
-    let mut option = StartHttpRequestOption::new(url.as_str())
+    let start = if p.keyless() {
+        plain::request(p, r, jwt)
+    } else {
+        StartHttpRequestOption::new(url.as_str()).header("Content-Type", "application/json")
+    };
+    let mut option = start
         .method("POST")
-        .header("Content-Type", "application/json")
         .follow_redirects(false)
         .max_response_bytes(decoder.limit() as i64)
         // 宿主此处是整个请求的时限，不能把每次收包重置的空闲期填进来。
         .timeout_ms(300_000);
+    if p.keyless() {
+        return Ok((option, decoder));
+    }
     let body = if p.provider == "deepl" {
-        if !r.references.is_empty() || !r.terms.is_empty() || !r.tone.is_empty() {
-            return Err(tr(
-                s.zh,
-                "使用参考、术语或语气时请选择模型翻译。",
-                "Choose a model for context, terminology or tone.",
-            )
-            .into());
-        }
         option = option.header("Authorization", format!("DeepL-Auth-Key {}", s.deepl_key.trim()));
         let target = if r.to == "en" { "EN-US".into() } else { r.to.to_ascii_uppercase() };
         let mut body = json!({"text":[r.text], "target_lang":target});

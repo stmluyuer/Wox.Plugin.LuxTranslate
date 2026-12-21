@@ -39,6 +39,8 @@ struct App {
     rows: HashMap<String, Row>,
     pending: HashMap<String, Pending>,
     queue: VecDeque<Work>,
+    // 彩云的 JWT 和到期毫秒时间戳。只在本次运行中复用，不写入设置。
+    caiyun: Option<(String, u64)>,
     batch: Option<Batch>,
     candidates: VecDeque<std::rc::Rc<desk::Candidate>>,
     capture: Option<Capture>,

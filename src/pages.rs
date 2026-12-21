@@ -308,8 +308,7 @@ impl App {
     fn source_name(&self, id: &str) -> String {
         let zh = self.settings.zh;
         match self.settings.source(id) {
-            Some(src) if !src.reserved() => src.site.clone(),
-            Some(src) => format!("{} · {}", src.site, tr(zh, "暂不可用", "Unavailable")),
+            Some(src) => src.site.clone(),
             None => format!("{id} · {}", tr(zh, "来源不可用", "Unavailable provider")),
         }
     }

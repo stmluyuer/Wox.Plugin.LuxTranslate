@@ -1,3 +1,4 @@
+use super::plain;
 use crate::domain::{tr, Request, Settings, Source};
 use serde_json::Value;
 use std::mem;
@@ -7,6 +8,16 @@ enum Protocol {
     Chat,
     Claude,
     DeepL,
+    Microsoft,
+    Youdao,
+    Caiyun,
+}
+
+impl Protocol {
+    // 只有模型会流式返回，也只有模型会在正文前夹带思考块。
+    fn model(self) -> bool {
+        matches!(self, Self::Chat | Self::Claude)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -38,10 +49,13 @@ impl Decoder {
         let protocol = match p.provider.as_str() {
             "claude" => Protocol::Claude,
             "deepl" => Protocol::DeepL,
+            "microsoft" => Protocol::Microsoft,
+            "youdao" => Protocol::Youdao,
+            "caiyun" => Protocol::Caiyun,
             _ => Protocol::Chat,
         };
         let word = p.index() && r.purpose == "word" && r.word_offset.is_some();
-        let limit = if protocol == Protocol::DeepL {
+        let limit = if !protocol.model() {
             512 * 1024
         } else if word {
             2 * 1024 * 1024
@@ -80,7 +94,7 @@ impl Decoder {
             if text.is_empty() {
                 return Ok(());
             }
-            self.wire = if text.starts_with('{') || self.protocol == Protocol::DeepL {
+            self.wire = if text.starts_with('{') || !self.protocol.model() {
                 Wire::Json
             } else {
                 Wire::Events
@@ -157,6 +171,10 @@ impl Decoder {
         .into()
     }
 
+    fn no_text(&self) -> String {
+        tr(self.zh, "未返回译文。", "No translation returned.").into()
+    }
+
     fn consume(&mut self, payload: &str, stream: bool) -> Result<(), String> {
         let doc: Value = serde_json::from_str(payload).map_err(|_| {
             if stream {
@@ -165,7 +183,9 @@ impl Decoder {
                 tr(self.zh, "响应格式异常。", "Invalid JSON response.")
             }
         })?;
-        if !doc.is_object() || !doc["error"].is_null() || doc["type"] == "error" {
+        // 微软成功时返回数组，其余服务都返回对象。
+        let shaped = doc.is_object() || self.protocol == Protocol::Microsoft;
+        if !shaped || !doc["error"].is_null() || doc["type"] == "error" {
             return Err(self.service_error());
         }
         let mut reason = None;
@@ -175,6 +195,9 @@ impl Decoder {
                     self.output.push_str(text);
                 }
             }
+            Protocol::Microsoft => self.output = plain::microsoft_text(&doc).ok_or_else(|| self.no_text())?,
+            Protocol::Youdao => self.output = plain::youdao_text(&doc).ok_or_else(|| self.no_text())?,
+            Protocol::Caiyun => self.output = plain::caiyun_text(&doc).ok_or_else(|| self.no_text())?,
             Protocol::Chat => {
                 let choice = &doc["choices"][0];
                 let message = if stream { &choice["delta"] } else { &choice["message"] };
@@ -239,7 +262,7 @@ impl Decoder {
     }
 
     fn visible(&self) -> &str {
-        if self.protocol == Protocol::DeepL {
+        if !self.protocol.model() {
             return &self.output;
         }
         // 部分兼容模型还会把思考块写在正文前。开标签和闭标签都可能跨包。
@@ -299,7 +322,7 @@ impl Decoder {
         }
         let text = self.visible();
         if text.trim().is_empty() {
-            return Err(tr(self.zh, "未返回译文。", "No translation returned.").into());
+            return Err(self.no_text());
         }
         if self.word {
             let error = tr(self.zh, "无法定位所选词的译文。", "Word alignment unavailable.");

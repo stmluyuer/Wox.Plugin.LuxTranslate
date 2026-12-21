@@ -84,6 +84,7 @@ pub fn parse(q: &Query) -> Input {
             "9" => input.provider = "index9".into(),
             "35" | "pro" => input.provider = "index35".into(),
             "microsoft" | "youdao" | "deepl" | "caiyun" => input.provider = cmd,
+            "bing" => input.provider = "microsoft".into(),
             "read" | "book" | "write" => {
                 if input.mode != "single" {
                     input.mode = cmd;

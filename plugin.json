@@ -8,7 +8,13 @@
   "MinWoxVersion": "2.5.4",
   "Runtime": "WASM",
   "Permissions": {
-    "Network": ["index-translate.bilibili.com", "api-free.deepl.com"],
+    "Network": [
+      "index-translate.bilibili.com",
+      "api-free.deepl.com",
+      "api.cognitive.microsofttranslator.com",
+      "dict.youdao.com",
+      "api.interpreter.caiyunai.com"
+    ],
     "AllowCustomNetwork": true,
     "Capabilities": ["clipboard_write", "query_env", "audio"]
   },

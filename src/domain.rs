@@ -59,7 +59,7 @@ impl Source {
         self.index()
             || self.general() && (self.row["supportsImage"] == true || self.row["supportsImage"] == "true")
     }
-    pub fn reserved(&self) -> bool {
+    pub fn keyless(&self) -> bool {
         matches!(self.provider.as_str(), "microsoft" | "youdao" | "caiyun")
     }
 }
