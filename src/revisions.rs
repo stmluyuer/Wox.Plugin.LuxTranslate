@@ -1,6 +1,7 @@
 use crate::domain::{uid, Edition, Entry, Link, Term, Unit};
 use crate::storage::Notebook;
 use crate::text::{context_window, match_terms};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 pub fn revision(unit: &mut Unit) -> String {
@@ -19,7 +20,7 @@ pub fn anchors(unit: &mut Unit) -> Vec<String> {
 }
 
 // Rust 的克隆没有 JS 对象身份。必须在分出多个编辑快照前建立亲缘，
-// 尤其是尚未翻译的尾段；两个外观相同的独立译本永远不能互相补段。
+// 尤其是尚未翻译的段；两个外观相同的独立译本永远不能互相补段。
 pub fn identify(edition: &mut Edition) {
     if edition.instance.is_empty() {
         edition.instance = uid();
@@ -101,34 +102,33 @@ pub fn scope_of(e: &Edition, index: Option<usize>) -> Edition {
     result
 }
 
-// 全文 owner 属于首译，不一定是中断时的来源。B 补过 A 的尾段后再选 A，
+// 全文 owner 属于首译，不一定是中断时的来源。B 补过 A 的缺段后再选 A，
 // 也不能跳过 B 的快照去找首译时的参考。
 pub fn pending_scope(e: &Edition) -> Edition {
     let Some(cut) = e.units.iter().position(|u| u.pending) else { return e.clone() };
     let mut result = scope_of(e, Some(cut));
-    if result.link.is_some() && e.units[..cut].iter().any(|u| !u.fixed) {
+    if result.link.is_some() && (e.units[cut].no_context || e.units[..cut].iter().any(|u| !u.fixed)) {
         result.references.clear();
         result.link = None;
         result.context_kind.clear();
     }
-    // 首次中断沿用文档词表。补译后每段只存自己命中的义项，因此要收齐同一来源
-    // 剩余各段的快照，再由请求分组时按实际原文筛选。
-    if e.units[cut].scope.is_some() {
-        for u in e.units[cut + 1..].iter().filter(|u| u.pending) {
-            let Some(local) = u.scope.as_deref() else { continue };
-            if local.owner != result.owner || local.origin != result.origin {
-                continue;
-            }
-            for term in &local.terms {
-                if !result.terms.iter().any(|t| {
-                    t.source == term.source
-                        && t.target == term.target
-                        && t.note == term.note
-                        && t.book == term.book
-                        && t.lane == term.lane
-                }) {
-                    result.terms.push(term.clone());
-                }
+    // 并发时未译段不一定连续。只收集这些段在同一来源下命中的旧义项，
+    // 不能把两处缺口之间已成功的译文和它用过的词条当成补译依据。
+    result.terms.clear();
+    for u in e.units[cut..].iter().filter(|u| u.pending) {
+        let local = u.scope.as_deref().unwrap_or(e);
+        if local.owner != result.owner || local.origin != result.origin {
+            continue;
+        }
+        for term in match_terms(&u.source, &local.terms) {
+            if !result.terms.iter().any(|t| {
+                t.source == term.source
+                    && t.target == term.target
+                    && t.note == term.note
+                    && t.book == term.book
+                    && t.lane == term.lane
+            }) {
+                result.terms.push(term);
             }
         }
     }
@@ -249,56 +249,112 @@ pub fn add_version(d: &mut Entry, mut edition: Edition, base: Option<usize>) -> 
     d.editions.len() - 1
 }
 
-// 续译可能重新分句，不能按旧段数逐个替换。只给确实共用同一批未译段的
-// 版本补尾，保留各自的已采用部分；撤回首段时也不会丢掉后来完成的末段。
-pub fn resume(d: &mut Entry, base: &Edition, next: &Edition) -> bool {
-    let Some(cut) = base.units.iter().position(|u| u.pending) else { return false };
-    let tail = &base.units[cut..];
-    if next.units.len() <= cut || tail.iter().any(|u| u.rev.is_empty()) {
-        return false;
+enum BlockUpdate {
+    Pending { scope: Box<Edition>, no_context: bool, failed: bool },
+    Completed(Vec<Unit>),
+}
+
+fn block_scope(next: &Edition, u: &Unit, no_context: bool) -> Box<Edition> {
+    let mut scope = scope_snapshot(next);
+    if no_context {
+        scope.references.clear();
+        scope.link = None;
+        scope.context_kind.clear();
     }
-    let mut added = next.units[cut..].to_vec();
-    let mut translated = next.units[..cut].iter().any(|u| !u.fixed);
-    for u in &mut added {
-        if u.rev.is_empty() {
-            u.rev = uid();
-        }
-        if u.fixed {
+    scope.terms = match_terms(&u.source, &scope.terms);
+    scope
+}
+
+// 首句沿用原块 rev，其余新句用 split_from 指回同一块。绝不能把下一个
+// 已经成功的独立段，或另一个并发请求的占位，推断成这一块的后半句。
+fn block_updates<'a>(base: &Edition, next: &'a Edition) -> HashMap<&'a str, BlockUpdate> {
+    let wanted: HashSet<_> = base.units.iter()
+        .filter(|u| u.pending && !u.rev.is_empty())
+        .map(|u| u.rev.as_str())
+        .collect();
+    let mut updates = HashMap::new();
+    let first = next.units.iter().position(|u| !u.fixed);
+    for (i, head) in next.units.iter().enumerate() {
+        if head.fixed || !head.split_from.is_empty() || !wanted.contains(head.rev.as_str()) {
             continue;
         }
-        // 已完成段由分组器标记是否使用过连读。未译段来自旧 units 的克隆，
-        // 其旧 scope 和 no_context 不能作为本轮依据，哪怕本轮恰好切回首译来源。
-        if u.pending {
-            u.no_context = next.link.is_some() && translated;
+        let update = if head.pending {
+            // 占位来自旧版本的克隆。即使本次尚无回包，已确认的换源也必须生效。
+            let no_context = next.link.is_some() && first != Some(i);
+            BlockUpdate::Pending { scope: block_scope(next, head, no_context), no_context, failed: head.failed }
         } else {
-            translated = true;
-        }
-        let mut scope = scope_snapshot(next);
-        if u.no_context {
-            scope.references.clear();
-            scope.link = None;
-            scope.context_kind.clear();
-        }
-        scope.terms = match_terms(&u.source, &scope.terms);
-        u.scope = Some(scope);
+            let extra = next.units[i + 1..].iter()
+                .take_while(|u| !u.pending && u.split_from == head.rev);
+            let mut completed = Vec::new();
+            for u in std::iter::once(head).chain(extra) {
+                let mut part = u.clone();
+                if part.rev.is_empty() {
+                    part.rev = uid();
+                }
+                part.scope = Some(block_scope(next, u, u.no_context));
+                completed.push(part);
+            }
+            BlockUpdate::Completed(completed)
+        };
+        updates.insert(head.rev.as_str(), update);
     }
-    let mut updated = false;
+    updates
+}
+
+// 每版按自身仍未译的 rev 回填。当前版、候选和撤回快照可能各自合并过
+// 不同的段，既不能沿用 next 下标，也不能拿早期快照覆盖后来采用的修订。
+pub fn resume(d: &mut Entry, base: &Edition, next: &Edition) -> bool {
+    let updates = block_updates(base, next);
+    let mut matched = false;
     for version in &mut d.editions {
-        let Some(at) = version.units.iter().position(|u| u.pending) else { continue };
-        let pending = &version.units[at..];
-        if pending.len() != tail.len()
-            || !pending.iter().zip(tail).all(|(a, b)| a.rev == b.rev && a.pending == b.pending)
-        {
+        if !version.units.iter().any(|u| u.pending && updates.contains_key(u.rev.as_str())) {
             continue;
         }
-        version.units.truncate(at);
-        version.units.extend_from_slice(&added);
-        version.error.clone_from(&next.error);
-        version.fragment.clone_from(&next.fragment);
-        version.separate = next.separate;
-        updated = true;
+        matched = true;
+        let (range, applied) = (version.range, version.applied_section);
+        let mut units = Vec::with_capacity(version.units.len());
+        let mut waiting_here = false;
+        for (i, mut u) in std::mem::take(&mut version.units).into_iter().enumerate() {
+            // 只移动位置，不重建版本或改动 instance；用原索引比较，避免重复位移。
+            if range == Some(i) {
+                version.range = Some(units.len());
+            }
+            if applied == Some(i) {
+                version.applied_section = Some(units.len());
+            }
+            if u.pending {
+                match updates.get(u.rev.as_str()) {
+                    Some(BlockUpdate::Completed(parts)) => {
+                        units.extend_from_slice(parts);
+                        continue;
+                    }
+                    Some(BlockUpdate::Pending { scope, no_context, failed }) => {
+                        u.scope = Some(scope.clone());
+                        u.no_context = *no_context;
+                        u.failed = *failed;
+                        waiting_here = true;
+                    }
+                    None => {}
+                }
+            }
+            units.push(u);
+        }
+        version.units = units;
+        // 最后一条通知可能只带失败状态；不让其他版本独有的缺段继承本次错误。
+        if waiting_here {
+            version.error.clone_from(&next.error);
+            version.fragment.clone_from(&next.fragment);
+            version.separate = next.separate;
+        } else if !version.units.iter().any(|u| u.pending) {
+            version.error.clear();
+            version.fragment.clear();
+            version.separate = next.separate;
+        }
     }
-    updated
+    // 最后一块成功时可能已存过快照。终态通知仍应允许同一版本保存和重绘，
+    // 但不能再写一次已成功的块或把同样文本的其他译本认成它。
+    matched || (!base.instance.is_empty() && next.complete()
+        && d.editions.iter().any(|e| e.instance == base.instance && e.complete()))
 }
 
 #[derive(Clone, Default)]

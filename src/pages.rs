@@ -1,4 +1,4 @@
-use crate::domain::{tr, Entry, Input};
+use crate::domain::{civil_date, tr, Entry, Input};
 use crate::text::{context_window, waiting_on_qualifier};
 use crate::ui::{choice, field, value, Action, Row};
 use crate::{
@@ -33,31 +33,11 @@ fn link(title: &str, route: &str, sub: impl Into<String>, body: impl Into<String
     Row::new(title, sub).body(body).actions(vec![Action::go(action, route)])
 }
 
-// WASI 没有宿主的本地时区。用 400 年周期换算 UTC 日期，避免把零时区标作本地时间。
+// WASI 没有宿主的本地时区，须标明 UTC，避免把零时区当成本地时间。
 fn timestamp(ms: u64) -> String {
-    let days = ms / 86_400_000;
-    let mut year = 1970 + days / 146_097 * 400;
-    let mut rest = days % 146_097;
-    let leap = |y: u64| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
-    loop {
-        let length = if leap(year) { 366 } else { 365 };
-        if rest < length {
-            break;
-        }
-        rest -= length;
-        year += 1;
-    }
-    let mut month = 1;
-    for length in [31, if leap(year) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] {
-        if rest < length {
-            break;
-        }
-        rest -= length;
-        month += 1;
-    }
+    let (year, month, day) = civil_date(ms);
     format!(
-        "{year:04}-{month:02}-{:02} {:02}:{:02}:{:02} UTC",
-        rest + 1,
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
         ms / 3_600_000 % 24,
         ms / 60_000 % 60,
         ms / 1_000 % 60
@@ -203,6 +183,8 @@ impl App {
             let done = e.complete() && !waiting;
             let translated = if waiting {
                 t("限制条件未译完 · 续译后查看", "Pending conditions · Resume to read").to_owned()
+            } else if !done {
+                crate::pipeline::interrupted_text(e, zh)
             } else {
                 e.target()
             };

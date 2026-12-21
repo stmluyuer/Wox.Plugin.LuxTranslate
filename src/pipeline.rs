@@ -120,6 +120,27 @@ pub fn parts_text(e: &Edition) -> String {
     e.units.iter().filter(|u| !u.pending).flat_map(|u| [u.before.as_str(), u.text.as_str()]).collect()
 }
 
+// 缺段两侧的译文不能看起来像一句完整的话。缺口标记只用于预览，不进入译文、复制或请求。
+pub fn interrupted_text(e: &Edition, zh: bool) -> String {
+    let Some(last) = e.units.iter().rposition(|u| !u.pending && !u.fixed) else {
+        return String::new();
+    };
+    let mut text = String::new();
+    for (i, u) in e.units.iter().enumerate() {
+        if u.pending && i > last {
+            break;
+        }
+        text.push_str(&u.before);
+        if u.pending {
+            let label = if u.failed { tr(zh, "翻译失败", "Failed") } else { tr(zh, "待译", "Pending") };
+            text.push_str(&format!("〔§{} · {label}〕", i + 1));
+        } else {
+            text.push_str(&u.text);
+        }
+    }
+    text
+}
+
 pub fn describe_failure(message: &str, zh: bool) -> String {
     if message == "Section alignment unavailable" {
         tr(
@@ -193,15 +214,15 @@ enum Body {
 #[derive(Clone)]
 pub struct Packet {
     pub request: Request,
-    index: usize,
     revs: Vec<String>,
     body: Body,
     omit_reading: bool,
     show_fragment: bool,
 }
 
-// 终态回调之后再从当前译本取首组。之前拆过的句子会改变下标，不能把旧的组号当游标。
-pub fn next(e: &Edition, p: &Source, zh: bool) -> Result<Option<Packet>, String> {
+// 模型可能带参考、合并多段，一次只取首组。普通翻译源各段独立，最多取 limit 段并发。
+// 一轮在途请求全部结束后才重新选段。成功段可能在缺口两侧，不能从某个游标重发整个尾部。
+pub fn next(e: &Edition, p: &Source, zh: bool, limit: usize) -> Result<Vec<Packet>, String> {
     if e.origin != p.origin {
         return Err(tr(zh, "服务地址或配置已变化，请重新选择。", "Provider changed. Choose it again.").into());
     }
@@ -213,12 +234,23 @@ pub fn next(e: &Edition, p: &Source, zh: bool) -> Result<Option<Packet>, String>
         )
         .into());
     }
-    let Some(index) = e.units.iter().position(|u| u.pending) else {
-        if e.units.iter().all(|u| u.source.trim().is_empty()) {
-            return Err(tr(zh, "没有可译文字", "No text").into());
-        }
-        return Ok(None);
-    };
+    let mut packets = Vec::new();
+    let mut at = 0;
+    let limit = if p.model() { 1 } else { limit };
+    while packets.len() < limit {
+        let Some(offset) = e.units[at..].iter().position(|u| u.pending) else { break };
+        at += offset;
+        let group = packet(e, p, at);
+        at += group.revs.len();
+        packets.push(group);
+    }
+    if packets.is_empty() && e.units.iter().all(|u| u.source.trim().is_empty()) {
+        return Err(tr(zh, "没有可译文字", "No text").into());
+    }
+    Ok(packets)
+}
+
+fn packet(e: &Edition, p: &Source, index: usize) -> Packet {
     let work = &e.units[index..];
     let source = work[0].source.as_str();
     let line = first_line(source);
@@ -287,7 +319,7 @@ pub fn next(e: &Edition, p: &Source, zh: bool) -> Result<Option<Packet>, String>
             Body::Single { packet, paired, suffix: item.map(|(_, suffix)| suffix.to_owned()), description };
         (text, body, unprotected)
     };
-    Ok(Some(Packet {
+    Packet {
         request: Request {
             text,
             from: e.from.clone(),
@@ -299,12 +331,11 @@ pub fn next(e: &Edition, p: &Source, zh: bool) -> Result<Option<Packet>, String>
             tone: e.tone.clone(),
             ..Default::default()
         },
-        index,
         revs: group.iter().map(|u| u.rev.clone()).collect(),
         body,
         omit_reading,
         show_fragment: unprotected && !waiting_on_qualifier(&e.units),
-    }))
+    }
 }
 
 fn split_pair<'a>(text: &'a str, marker: &str) -> Option<(&'a str, &'a str)> {
@@ -322,9 +353,14 @@ fn append(out: &mut Vec<Unit>, unit: &Unit, result: &str, strict: bool, omit_rea
         result
     };
     for (i, (source, text)) in align_text(&unit.source, translation).into_iter().enumerate() {
-        // 首句沿用待译块的身份，便于把同一中断任务的补译尾段接回旧修订。
+        // 首句沿用原段身份。后续句以及单个块内拆出的用途说明归同一原段。
         out.push(Unit {
             rev: if i == 0 && !unit.rev.is_empty() { unit.rev.clone() } else { uid() },
+            split_from: if i == 0 || !unit.split_from.is_empty() {
+                unit.split_from.clone()
+            } else {
+                unit.rev.clone()
+            },
             before: if i == 0 { unit.before.clone() } else { String::new() },
             source: source.to_owned(),
             text: text.to_owned(),
@@ -338,34 +374,43 @@ fn append(out: &mut Vec<Unit>, unit: &Unit, result: &str, strict: bool, omit_rea
 const MISALIGNED: &str = "Section alignment unavailable";
 
 impl Packet {
-    fn matches(&self, e: &Edition) -> bool {
-        e.units.get(self.index..self.index + self.revs.len()).is_some_and(|units| {
-            units.iter().zip(&self.revs).all(|(unit, rev)| unit.pending && unit.rev == *rev)
-        })
+    // 并发的前一段合入后可能拆成多句，后面各段的下标随之移动，只能按身份查找。
+    fn locate(&self, e: &Edition) -> Option<usize> {
+        let first = self.revs.first().filter(|id| !id.is_empty())?;
+        let index = e.units.iter().position(|u| u.pending && u.rev == *first)?;
+        let units = e.units.get(index..index + self.revs.len())?;
+        units.iter().zip(&self.revs).all(|(u, rev)| u.pending && u.rev == *rev).then_some(index)
+    }
+
+    pub fn mark_failed(&self, e: &mut Edition) {
+        if let Some(at) = self.locate(e) {
+            for unit in &mut e.units[at..at + self.revs.len()] {
+                unit.failed = true;
+            }
+        }
     }
 
     pub fn preview(&self, e: &Edition, partial: &str) -> Option<String> {
-        if !self.show_fragment || !self.matches(e) || partial.contains("[[LX") {
+        if !self.show_fragment || partial.contains("[[LX") {
+            return None;
+        }
+        let index = self.locate(e)?;
+        if e.units[..index].iter().any(|u| u.pending) {
             return None;
         }
         let mut text: String =
-            e.units[..self.index].iter().flat_map(|u| [u.before.as_str(), u.text.as_str()]).collect();
-        text.push_str(&e.units[self.index].before);
+            e.units[..index].iter().flat_map(|u| [u.before.as_str(), u.text.as_str()]).collect();
+        text.push_str(&e.units[index].before);
         text.push_str(partial);
         Some(text.trim_start().to_owned())
     }
 
-    pub fn apply(self, e: &mut Edition, translation: &str, zh: bool) -> Result<(), String> {
-        if !self.matches(e) {
-            return Err(tr(
-                zh,
-                "待译段落已变化，请重新选择。",
-                "Pending passages changed. Choose them again.",
-            )
-            .into());
-        }
+    pub fn apply(&self, e: &mut Edition, translation: &str, zh: bool) -> Result<(), String> {
+        let index = self.locate(e).ok_or_else(|| {
+            tr(zh, "待译段落已变化，请重新选择。", "Pending passages changed. Choose them again.").to_owned()
+        })?;
         // 先在局部缓冲区恢复整组、检查标记和读法，全部成立后才能替换待译块。
-        let (built, alternative) = self.restore(e, translation.trim()).map_err(|message| {
+        let (built, alternative) = self.restore(e, index, translation.trim()).map_err(|message| {
             if message == MISALIGNED {
                 e.separate = true;
             }
@@ -375,14 +420,17 @@ impl Packet {
             e.ambiguous = true;
             e.alternative = variant;
         }
-        e.units.splice(self.index..self.index + self.revs.len(), built);
-        e.fragment.clear();
-        e.error.clear();
+        e.units.splice(index..index + self.revs.len(), built);
         Ok(())
     }
 
-    fn restore(&self, e: &Edition, translated: &str) -> Result<(Vec<Unit>, Option<String>), &'static str> {
-        let work = &e.units[self.index..self.index + self.revs.len()];
+    fn restore(
+        &self,
+        e: &Edition,
+        index: usize,
+        translated: &str,
+    ) -> Result<(Vec<Unit>, Option<String>), &'static str> {
+        let work = &e.units[index..index + self.revs.len()];
         let strict = e.to == "en" && e.task == "write";
         let mut built = Vec::new();
         let add =
@@ -451,6 +499,7 @@ impl Packet {
                 let rest = &first.source[line.len()..];
                 let offset = rest.len() - rest.trim_start().len();
                 inline = Unit {
+                    split_from: first.rev.clone(),
                     source: rest.trim().to_owned(),
                     before: rest[..offset].to_owned(),
                     ..Default::default()

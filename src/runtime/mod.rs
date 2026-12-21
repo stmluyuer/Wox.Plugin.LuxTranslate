@@ -28,8 +28,9 @@ impl App {
             self.pending.iter().filter(|(_, p)| !keep(&p.work)).map(|(key, _)| key.clone()).collect();
         for key in obsolete {
             // 先撤掉本地所有权，再通知 Core，取消回调不能将旧行改成「网络错误」。
-            self.pending.remove(&key);
-            WoxApi.cancel_http_request(c, CancelHttpRequestOption::new(key));
+            if let Some(pending) = self.pending.remove(&key) {
+                pending.cancel(c);
+            }
         }
     }
 

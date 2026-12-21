@@ -43,24 +43,46 @@ impl Work {
     }
 }
 
-pub struct Pending {
-    pub(super) work: Work,
+// Core 最多同时执行 16 个请求，且在终态回调返回后才释放名额。预留一位给当前正在退出的请求。
+const SLOTS: usize = 15;
+
+struct Part {
+    id: String,
+    order: usize,
     packet: Option<Packet>,
     decoder: engine::Decoder,
     last_chunk: u64,
+}
+
+// 请求 ID 为「任务键-段号」，同一任务的各段共用一份译本。模型和图片始终只有一段。
+pub struct Pending {
+    pub(super) work: Work,
+    // 只保存已启动且还没结算的请求。成功直接回填译本，失败的段留作显式续译。
+    parts: Vec<Part>,
+    first_failure: Option<usize>,
     last_paint: u64,
     idle: u64,
 }
 
+impl Pending {
+    pub(super) fn cancel(&self, c: &Context) {
+        for part in &self.parts {
+            WoxApi.cancel_http_request(c, CancelHttpRequestOption::new(&part.id));
+        }
+    }
+}
+
 impl App {
-    pub fn translating_tail(&self, entry: &str, first: &str) -> bool {
+    pub fn translating_parts(&self, entry: &str, base: &Edition) -> bool {
+        let missing: std::collections::HashSet<_> =
+            base.units.iter().filter(|u| u.pending).map(|u| u.rev.as_str()).collect();
         self.pending.values().map(|p| &p.work).chain(&self.queue).any(|w| {
             let Payload::Passage { edition, to } = &w.payload else { return false };
             let same = match to {
                 Destination::Primary { group, .. } => group == entry,
                 Destination::Revision(job) => job.resumes(entry),
             };
-            same && edition.units.iter().find(|u| u.pending).is_some_and(|u| u.rev == first)
+            same && edition.units.iter().any(|u| u.pending && missing.contains(u.rev.as_str()))
         })
     }
 
@@ -81,6 +103,9 @@ impl App {
     ) {
         e.error.clear();
         e.fragment.clear();
+        for unit in e.units.iter_mut().filter(|u| u.pending) {
+            unit.failed = false;
+        }
         let doc = self.rows.get(id).map(|r| r.doc.clone()).unwrap_or_default();
         self.schedule(
             c,
@@ -128,15 +153,24 @@ impl App {
         self.rows.get(&work.row).is_some_and(|r| r.doc == work.doc)
     }
 
+    fn running(&self) -> usize {
+        self.pending.values().map(|p| p.parts.len()).sum()
+    }
+
     fn schedule(&mut self, c: &Context, mut work: Work) {
         if !self.live(&work) {
             return;
         }
-        // Core 在终态回调返回后才释放名额。预留一位给当前正在退出的请求。
-        if self.pending.len() >= 15 {
+        let free = SLOTS.saturating_sub(self.running());
+        if free == 0 {
             self.queue.push_back(work);
             return;
         }
+        // 多源并列时平分名额，避免先启动的来源占满，后面的来源一段都发不出。
+        let share = match (&work.payload, &self.batch) {
+            (Payload::Passage { to: Destination::Primary { .. }, .. }, Some(batch)) => SLOTS / batch.total,
+            _ => SLOTS,
+        };
         let zh = self.settings.zh;
         let checked = (|| -> Result<_, String> {
             let settings = self.catalog.load(c)?;
@@ -146,77 +180,96 @@ impl App {
             if !work.image() && !self.book.ok(p) {
                 return Err(tr(zh, "文字授权已撤销", "Text sharing revoked").into());
             }
-            let packet = match &work.payload {
+            let mut requests = Vec::new();
+            match &work.payload {
                 Payload::Passage { edition, .. } => {
-                    let Some(packet) = pipeline::next(edition, p, zh)? else {
-                        return Ok(None);
-                    };
-                    Some(packet)
+                    let packets = pipeline::next(edition, p, zh, share.clamp(1, free))?;
+                    for packet in packets {
+                        let (option, decoder) = engine::build(p, &settings, &packet.request)?;
+                        requests.push((option, decoder, Some(packet)));
+                    }
                 }
-                Payload::One { .. } => None,
-            };
-            let request = match (&packet, &work.payload) {
-                (Some(group), _) => &group.request,
-                (_, Payload::One { request, .. }) => request,
-                _ => return Err(tr(zh, "分段不可用", "Section unavailable").into()),
-            };
-            let (option, decoder) = engine::build(p, &settings, request)?;
-            Ok(Some((option, decoder, packet, engine::idle_ms(p, &settings)? as u64)))
-        })();
-        let (option, decoder, packet, idle) = match checked {
-            Ok(Some(parts)) => parts,
-            Ok(None) => {
-                self.deliver(c, work, Ok(String::new()), "");
-                return;
+                Payload::One { request, .. } => {
+                    let (option, decoder) = engine::build(p, &settings, request)?;
+                    requests.push((option, decoder, None));
+                }
             }
+            Ok((requests, engine::idle_ms(p, &settings)? as u64))
+        })();
+        let (requests, idle) = match checked {
+            Ok(ready) => ready,
             Err(reason) => {
                 self.deliver(c, work, Err(reason), "");
                 return;
             }
         };
+        if requests.is_empty() {
+            self.deliver(c, work, Ok(String::new()), "");
+            return;
+        }
         if let Payload::One { request, .. } = &mut work.payload {
             // 图片请求已编码；回调只持有收件方及显示状态。
             *request = Request::default();
         }
         let key = uid();
-        let started = WoxApi.start_http_request(
-            c,
-            option.id(&key).detached(work.detached),
-            Some(Box::new(|cx, _, event| with_app(|app| app.receive(cx, event)))),
-        );
-        if !started.success || started.already_running {
-            let message = match started.err_code {
-                HttpFetchErrorCode::PermissionDenied => {
-                    tr(zh, "未获联网许可，请从发送范围重新授权。", "Network access denied. Reopen sharing.")
+        let mut active = Pending { work, parts: Vec::new(), first_failure: None, last_paint: 0, idle };
+        for (n, (option, decoder, packet)) in requests.into_iter().enumerate() {
+            let id = format!("{key}-{n}");
+            let started = WoxApi.start_http_request(
+                c,
+                option.id(&id).detached(active.work.detached),
+                Some(Box::new(|cx, _, event| with_app(|app| app.receive(cx, event)))),
+            );
+            if !started.success || started.already_running {
+                let message = match started.err_code {
+                    HttpFetchErrorCode::PermissionDenied => {
+                        tr(zh, "未获联网许可，请从发送范围重新授权。", "Network access denied. Reopen sharing.")
+                    }
+                    HttpFetchErrorCode::InvalidOption if packet.is_some() => tr(
+                        zh,
+                        "宿主未接续下一组，选择继续翻译剩余段落。",
+                        "Host could not start the next group. Resume the remainder.",
+                    ),
+                    _ => tr(
+                        zh,
+                        "请求未启动，请检查来源及宿主版本。",
+                        "Request not started. Check the provider and Wox version.",
+                    ),
+                };
+                if active.parts.is_empty() {
+                    self.deliver(c, active.work, Err(message.into()), "");
+                    return;
                 }
-                HttpFetchErrorCode::InvalidOption if packet.is_some() => tr(
-                    zh,
-                    "宿主未接续下一组，选择继续翻译剩余段落。",
-                    "Host could not start the next group. Resume the remainder.",
-                ),
-                _ => tr(
-                    zh,
-                    "请求未启动，请检查来源及宿主版本。",
-                    "Request not started. Check the provider and Wox version.",
-                ),
-            };
-            self.deliver(c, work, Err(message.into()), "");
-            return;
+                // 拒绝启动的段和后续段都没发出。已经在途的请求仍须逐个结算。
+                active.first_failure = Some(n);
+                if let Payload::Passage { edition, .. } = &mut active.work.payload {
+                    edition.error = message.into();
+                }
+                break;
+            }
+            active.parts.push(Part { id, order: n, packet, decoder, last_chunk: now() });
+            if let Some(batch) = self.batch.as_mut().filter(|b| active.work.belongs_to(&b.doc.id)) {
+                batch.requests += 1;
+            }
         }
-        if let Some(batch) = self.batch.as_mut().filter(|b| work.belongs_to(&b.doc.id)) {
-            batch.requests += 1;
-        }
-        self.pending.insert(key, Pending { work, packet, decoder, last_chunk: now(), last_paint: 0, idle });
+        self.pending.insert(key, active);
     }
 
     fn receive(&mut self, c: &Context, event: HttpRequestEvent) -> bool {
-        let Some(mut active) = self.pending.remove(&event.id) else {
+        let key = event.id.split('-').next().unwrap_or_default().to_owned();
+        let Some(mut active) = self.pending.remove(&key) else {
             return false;
         };
         if !self.live(&active.work) {
             self.fill_slots(c);
             return false;
         }
+        let Some(at) = active.parts.iter().position(|p| p.id == event.id) else {
+            // 重复终态或已失败请求的迟到取消通知，不能参与第二次结算。
+            self.pending.insert(key, active);
+            return false;
+        };
+        let part = &mut active.parts[at];
         let zh = self.settings.zh;
         let now = now();
         let terminal = event.event_type.is_terminal();
@@ -225,7 +278,7 @@ impl App {
             Err(tr(zh, "翻译已取消", "Translation cancelled").into())
         } else if event.status_code != 0 && !(200..300).contains(&event.status_code) {
             Err(pipeline::describe_failure(&format!("HTTP {}", event.status_code), zh))
-        } else if now.saturating_sub(active.last_chunk) > active.idle
+        } else if now.saturating_sub(part.last_chunk) > active.idle
             || event.err_code == HttpFetchErrorCode::Timeout
         {
             Err(pipeline::describe_failure("timeout", zh))
@@ -238,48 +291,80 @@ impl App {
             .into())
         } else {
             if !event.data.is_empty() || event.event_type == HttpRequestEventType::Headers {
-                active.last_chunk = now;
+                part.last_chunk = now;
             }
-            match active.decoder.push(&event.data) {
+            match part.decoder.push(&event.data) {
                 Err(reason) => Err(reason),
-                Ok(()) if terminal => active.decoder.finish(),
+                Ok(()) if terminal => part.decoder.finish(),
                 Ok(()) => {
                     if now.saturating_sub(active.last_paint) >= 120 && !event.data.is_empty() {
                         active.last_paint = now;
                         self.progress(&active);
                     }
-                    self.pending.insert(event.id, active);
+                    self.pending.insert(key, active);
                     return true;
                 }
             }
         };
-        let mut fragment = active.decoder.partial();
-        match (active.packet, &mut active.work.payload, result) {
-            (Some(packet), Payload::Passage { edition, .. }, Ok(text)) => {
-                match packet.apply(edition, &text, zh) {
-                    Ok(()) if edition.units.iter().any(|u| u.pending) => {
-                        self.checked_progress(&active.work);
-                        self.schedule(c, active.work);
-                    }
-                    Ok(()) => self.deliver(c, active.work, Ok(String::new()), ""),
-                    Err(reason) => self.deliver(c, active.work, Err(reason), ""),
-                }
-            }
-            (packet, payload, result) => {
-                if let (Some(packet), Payload::Passage { edition, .. }) = (packet, payload) {
-                    if packet.preview(edition, &fragment).is_none() {
-                        fragment.clear();
-                    }
-                }
-                self.deliver(c, active.work, result, &fragment);
-            }
-        }
+        let part = active.parts.remove(at);
+        self.settle(c, key, active, part, result);
         self.fill_slots(c);
         terminal
     }
 
+    fn settle(
+        &mut self,
+        c: &Context,
+        key: String,
+        mut active: Pending,
+        part: Part,
+        result: Result<String, String>,
+    ) {
+        let (Some(packet), Payload::Passage { edition, .. }) = (part.packet, &mut active.work.payload) else {
+            self.deliver(c, active.work, result, &part.decoder.partial());
+            return;
+        };
+        // 先按原段 rev 校验并立即落位，不等左边的缺段。失败只阻止下一轮，
+        // 不取消已发出的同批请求，也不把解码器中的片段当成已译内容。
+        let mut fragment = String::new();
+        let outcome = match result {
+            Ok(text) => packet.apply(edition, &text, self.settings.zh),
+            Err(reason) => {
+                let draft = part.decoder.partial();
+                if !draft.is_empty() && packet.preview(edition, &draft).is_some() {
+                    fragment = draft;
+                }
+                Err(reason)
+            }
+        };
+        if let Err(reason) = outcome {
+            packet.mark_failed(edition);
+            // 多个错误按请求的原文顺序取首个，片段始终与同一段错误配对。
+            if active.first_failure.is_none_or(|first| part.order < first) {
+                active.first_failure = Some(part.order);
+                edition.error = reason;
+                edition.fragment = fragment;
+            }
+        }
+        if !active.parts.is_empty() {
+            self.checked_progress(&active.work);
+            self.pending.insert(key, active);
+            return;
+        }
+        if active.first_failure.is_some() {
+            let reason = std::mem::take(&mut edition.error);
+            let fragment = std::mem::take(&mut edition.fragment);
+            self.deliver(c, active.work, Err(reason), &fragment);
+        } else if edition.units.iter().any(|u| u.pending) {
+            self.checked_progress(&active.work);
+            self.schedule(c, active.work);
+        } else {
+            self.deliver(c, active.work, Ok(String::new()), "");
+        }
+    }
+
     fn fill_slots(&mut self, c: &Context) {
-        while self.pending.len() < 15 {
+        while self.running() < SLOTS {
             let Some(work) = self.queue.pop_front() else {
                 break;
             };
@@ -288,7 +373,10 @@ impl App {
     }
 
     fn progress(&mut self, p: &Pending) {
-        let draft = p.decoder.partial();
+        let Some(part) = p.parts.first() else {
+            return;
+        };
+        let draft = part.decoder.partial();
         if draft.trim().is_empty() || draft.contains("[[LX") {
             return;
         }
@@ -296,7 +384,7 @@ impl App {
             Payload::Passage { edition, .. }
                 if !edition.from_ocr && !pipeline::waiting_on_qualifier(&edition.units) =>
             {
-                p.packet.as_ref().and_then(|packet| packet.preview(edition, &draft))
+                part.packet.as_ref().and_then(|packet| packet.preview(edition, &draft))
             }
             Payload::One { to: Single::Image(_), .. } => Some(draft),
             _ => None,
@@ -327,7 +415,20 @@ impl App {
             return;
         }
         let mut row = work.row.clone();
-        let mut checked = pipeline::parts_text(edition);
+        // 截图在任务内只预读连续的正文。后面先成功的段仍已写入上面的完整快照。
+        let mut checked = if edition.from_ocr {
+            edition
+                .units
+                .iter()
+                .take_while(|u| !u.pending)
+                .flat_map(|u| [u.before.as_str(), u.text.as_str()])
+                .collect()
+        } else {
+            pipeline::interrupted_text(edition, self.settings.zh)
+        };
+        if checked.trim().is_empty() {
+            return;
+        }
         if let Destination::Primary { group, index } = to {
             if let Some(b) = self.batch.as_mut().filter(|b| b.doc.id == *group) {
                 if b.shot {

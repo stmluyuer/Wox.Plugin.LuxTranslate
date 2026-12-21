@@ -21,6 +21,7 @@ pub struct Edit {
 pub struct Change {
     pub(crate) key: String,
     focus: Focus,
+    section_rev: Option<String>,
     edit: Edit,
     raw: String,
     detail: String,
@@ -87,8 +88,10 @@ impl App {
         let (doc, base) = self.focused(f)?;
         let zh = self.settings.zh;
         if edit.retry {
-            let Some(first) = base.units.iter().find(|u| u.pending) else { return self.repaint(id, f) };
-            if self.translating_tail(&doc.id, &first.rev) {
+            if !base.units.iter().any(|u| u.pending) {
+                return self.repaint(id, f);
+            }
+            if self.translating_parts(&doc.id, base) {
                 return Err(tr(
                     zh,
                     "剩余段落正在翻译。",
@@ -239,6 +242,7 @@ impl App {
         let job = Change {
             key: uid(),
             focus: f.clone(),
+            section_rev: f.section.and_then(|i| base.units.get(i)).map(|u| u.rev.clone()),
             edit,
             raw,
             detail,
@@ -273,6 +277,45 @@ impl App {
         item
     }
 
+    // 一处补段可能让其右侧所有段号发生移动，包括另一条正在精修的段。
+    // 候选沿用提交时的版本和原段身份，不能把结果写到旧下标上的另一句话。
+    fn change_focus(&self, job: &Change) -> Result<Focus, String> {
+        let mut focus = job.focus.clone();
+        if let Some(rev) = &job.section_rev {
+            let (_, e) = self.focused(&focus)?;
+            let at = e.units.iter().position(|u| &u.rev == rev).ok_or_else(|| self.expired())?;
+            focus.section = Some(at);
+        }
+        Ok(focus)
+    }
+
+    // 同一缺段可被多个版本共用。只重绑发生位移或刚完成的段，候选、表单和
+    // 正在请求的行仍由各自的操作持有；全文在本轮全部返回后才开放完整操作。
+    fn resumed_rows(&self, before: &Entry, after: &Entry, finished: bool) -> Vec<Row> {
+        let mut rows = Vec::new();
+        for (id, row) in &self.rows {
+            let Some(f) = row.focus.as_ref().filter(|f| f.entry == before.id && f.overlay.is_none()) else {
+                continue;
+            };
+            let Some(version) = f.index(before) else { continue };
+            let old = &before.editions[version];
+            let new = &after.editions[version];
+            let mut next = f.clone();
+            if let Some(i) = f.section {
+                let Some(unit) = old.units.get(i) else { continue };
+                let Some(at) = new.units.iter().position(|u| u.rev == unit.rev) else { continue };
+                if at == i && unit.pending == new.units[at].pending && unit.failed == new.units[at].failed {
+                    continue;
+                }
+                next.section = Some(at);
+            } else if !finished || !old.units.iter().any(|u| u.pending) {
+                continue;
+            }
+            rows.push(self.result_row(after, next).id(id));
+        }
+        rows
+    }
+
     pub fn checkpoint_change(&mut self, job: &Change, proposal: &Edition) {
         if !job.edit.retry {
             self.keep_candidate(job.clone(), proposal.clone());
@@ -281,9 +324,13 @@ impl App {
         let Ok((doc, base)) = self.focused(&job.focus) else { return };
         let mut d = doc.clone();
         if revisions::resume(&mut d, base, proposal) {
+            let rows = self.resumed_rows(doc, &d, false);
             self.book.update(&d);
             if let Some(batch) = self.batch.as_mut().filter(|b| b.doc.id == d.id) {
                 batch.doc = d;
+            }
+            for row in rows {
+                self.replace(row);
             }
         }
     }
@@ -293,7 +340,7 @@ impl App {
         let draft = &item.proposal;
         let mut parts = vec![info(draft)];
         if !pipeline::waiting_on_qualifier(&draft.units) {
-            let text = pipeline::parts_text(draft);
+            let text = pipeline::interrupted_text(draft, zh);
             if !text.trim().is_empty() {
                 parts.push(format!("{}\n{text}", tr(zh, "候选已完成部分", "Completed candidate sections")));
             }
@@ -309,14 +356,17 @@ impl App {
             parts.push(format!("{}{}", tr(zh, "待续：", "Next: "), crate::view::brief(&u.source, 80)));
         }
         parts.push(item.job.raw.clone());
-        let back = item.job.focus.clone();
+        let back = item.clone();
         let key = item.job.key.clone();
         let actions = vec![
             Action::new(
                 tr(zh, "继续候选 · 只译余下部分", "Resume candidate · Unfinished parts only"),
                 move |app, c, id| app.continue_candidate(c, id, &key),
             ),
-            Action::new(tr(zh, "回到原译", "Back to original"), move |app, _, id| app.repaint(id, &back)),
+            Action::new(tr(zh, "回到原译", "Back to original"), move |app, _, id| {
+                let focus = app.change_focus(&back.job)?;
+                app.repaint(id, &focus)
+            }),
             Action::copy(tr(zh, "复制原文", "Copy source"), &item.job.raw),
             Action::go(tr(zh, "来源与发送范围", "Providers and sharing"), "/access"),
         ];
@@ -342,7 +392,8 @@ impl App {
         let p = latest.source(&draft.owner).filter(|p| p.origin == draft.origin).ok_or_else(|| {
             tr(zh, "候选来源已改变，未发送。", "Candidate provider changed. Nothing sent.").to_owned()
         })?;
-        let (d, _) = self.focused(&item.job.focus)?;
+        let focus = self.change_focus(&item.job)?;
+        let (d, _) = self.focused(&focus)?;
         engine::validate(p, &latest)?;
         if !self.book.ok(p) || !host::connected(c, std::slice::from_ref(p)) {
             return Err(tr(
@@ -362,7 +413,7 @@ impl App {
         let partial = if pipeline::waiting_on_qualifier(&draft.units) {
             String::new()
         } else {
-            pipeline::parts_text(draft)
+            pipeline::interrupted_text(draft, zh)
         };
         let row =
             Row::new(tr(zh, "正在继续候选 · 保留原版本", "Resuming candidate · Original kept"), &draft.title)
@@ -376,8 +427,9 @@ impl App {
         Ok(())
     }
 
-    pub fn changed(&mut self, c: &Context, id: &str, job: Change, mut proposal: Edition) -> Outcome {
+    pub fn changed(&mut self, c: &Context, id: &str, mut job: Change, mut proposal: Edition) -> Outcome {
         let zh = self.settings.zh;
+        job.focus = self.change_focus(&job)?;
         if !job.edit.retry && !proposal.complete() {
             self.focused(&job.focus)?;
             let item = self.keep_candidate(job, proposal);
@@ -393,14 +445,14 @@ impl App {
         let scope = revisions::scope_of(&base, focus.section);
 
         if edit.retry {
-            let before = d.current().clone();
             if !revisions::resume(&mut d, &base, &proposal) {
                 return Err(self.expired());
             }
+            let rows = self.resumed_rows(doc, &d, true);
             self.save_doc(c, &d);
-            // 续译是填补原版本，不创建候选。复用相同尾段的撤回快照也已同步。
-            if version == d.active {
-                return self.sync_after_edit(c, id, &d, &before, focus.section);
+            // 续译只填各版本共用的缺段，不创建候选，也不覆盖缺口两侧已有的译文。
+            for row in rows {
+                self.replace(row);
             }
             return self.repaint(id, &Focus::new(&d, version, focus.section));
         }

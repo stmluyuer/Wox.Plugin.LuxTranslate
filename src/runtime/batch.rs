@@ -17,7 +17,7 @@ pub struct Batch {
     pub partial: String,
     pub requests: usize,
     completed: HashSet<usize>,
-    total: usize,
+    pub(super) total: usize,
     epoch: u64,
     compact: bool,
     copy: bool,
@@ -132,13 +132,15 @@ impl App {
         let mut parts = e.units.iter().enumerate().filter(|(_, u)| !u.fixed && !u.source.trim().is_empty());
         for (id, doc) in &batch.sections {
             let part = parts.next();
+            // 较早的在途段可能拆成多句。先保存后面成功的译文，等段号稳定再绑定可操作的行。
+            if !finished && part.is_some_and(|(_, u)| u.pending) {
+                break;
+            }
             if !self.rows.get(id).is_some_and(|r| r.doc == *doc) {
                 continue;
             }
-            if let Some((i, u)) = part {
-                if !u.pending || finished {
-                    updates.push(self.result_row(d, Focus::new(d, d.active, Some(i))).id(id));
-                }
+            if let Some((i, _)) = part {
+                updates.push(self.result_row(d, Focus::new(d, d.active, Some(i))).id(id));
             } else if finished {
                 let title =
                     tr(self.settings.zh, "段落已合并 · 打开全文", "Sections merged · Open translation");

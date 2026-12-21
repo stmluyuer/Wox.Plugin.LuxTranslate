@@ -6,6 +6,31 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
+// WASI 没有时区数据。用 400 年周期把毫秒时间戳换算成 UTC 的年、月、日。
+pub fn civil_date(ms: u64) -> (u64, usize, u64) {
+    let days = ms / 86_400_000;
+    let mut year = 1970 + days / 146_097 * 400;
+    let mut rest = days % 146_097;
+    let leap = |y: u64| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    loop {
+        let length = if leap(year) { 366 } else { 365 };
+        if rest < length {
+            break;
+        }
+        rest -= length;
+        year += 1;
+    }
+    let mut month = 1;
+    for length in [31, if leap(year) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] {
+        if rest < length {
+            break;
+        }
+        rest -= length;
+        month += 1;
+    }
+    (year, month, rest + 1)
+}
+
 pub fn uid() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_owned()
 }
@@ -158,6 +183,12 @@ pub struct Unit {
     pub text: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub rev: String,
+    // 同一响应拆出的后续句跟随首句的原段身份回填。仅用于这一次任务的内存快照。
+    #[serde(skip)]
+    pub split_from: String,
+    // 请求失败仍是 pending；没有启动的段不标失败，在途请求由调度器持有。
+    #[serde(skip)]
+    pub failed: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub slots: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

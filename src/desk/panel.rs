@@ -19,8 +19,9 @@ impl App {
                 return Row::new(self.expired(), "");
             };
             if u.pending {
+                let label = if u.failed { t("翻译失败", "Failed") } else { t("待续译", "Pending") };
                 let mut row =
-                    Row::new(format!("§{} · {}", i + 1, t("待续译", "Pending")), view::brief(&u.source, 68))
+                    Row::new(format!("§{} · {label}", i + 1), view::brief(&u.source, 68))
                         .body(&u.source)
                         .actions(vec![
                             Action::go(t("回全文续译", "Resume from whole text"), format!("/entry {}", d.id)),
@@ -132,7 +133,7 @@ impl App {
         let body = if waiting {
             String::new()
         } else if !done {
-            pipeline::parts_text(e)
+            pipeline::interrupted_text(e, zh)
         } else if has_two {
             interpretations
         } else {
@@ -285,7 +286,7 @@ impl App {
             retry: has("retry"),
             capture: has("capture"),
             continued: if has_two { e.alternative.clone() } else { String::new() },
-            done_text: if !done && !waiting { body.clone() } else { String::new() },
+            done_text: if !done && !waiting { pipeline::parts_text(e) } else { String::new() },
             interrupted: if !done && !waiting { e.fragment.clone() } else { String::new() },
             withheld: waiting,
             reading: inline,
