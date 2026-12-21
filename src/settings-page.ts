@@ -15,7 +15,7 @@ export class SettingsPage {
   private readonly section: string
   private readonly unset: Set<string>
 
-  constructor(values: Record<string, string>) {
+  constructor(values: Record<string, string>, private readonly invalidLabels: Record<string, string | undefined> = {}) {
     // 不持有服务表、密钥或翻译内容，切换分组不改变实际请求配置。
     this.section = values[SECTION]
     this.unset = new Set(Object.keys(values).filter(key => !values[key]))
@@ -64,9 +64,12 @@ export class SettingsPage {
     // 与 OCR 相同：Wox 把空对象视为隐藏。返回 null 会被 Node 宿主拒绝，返回 dynamic 则会记录未替换错误。
     if (!item || item.section !== this.section) return {}
     const { Type, Value } = item.field
+    // Wox 的 is_number 会拦截空串和整张表单的保存。只在非空值无效时提示，不改写输入。
+    const label = this.invalidLabels[key]
+    const value = "Options" in Value && Value.Options ? { ...Value, Options: optionsFor(Value.Options, Value.DefaultValue, this.unset.has(key)) } : Value
     return {
       Type,
-      Value: "Options" in Value && Value.Options ? { ...Value, Options: optionsFor(Value.Options, Value.DefaultValue, this.unset.has(key)) } : Value,
+      Value: label ? { ...value, Label: label } : value,
       DisabledInPlatforms: [],
       IsPlatformSpecific: false
     }

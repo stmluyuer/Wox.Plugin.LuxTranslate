@@ -78,16 +78,7 @@
         "Label": "i18n:settings_history_limit",
         "Tooltip": "i18n:settings_history_limit_tip",
         "DefaultValue": "0",
-        "MaxLines": 1,
-        "Validators": [
-          {
-            "Type": "is_number",
-            "Value": {
-              "IsInteger": true,
-              "IsFloat": false
-            }
-          }
-        ]
+        "MaxLines": 1
       }
     }
   ],
@@ -100,15 +91,6 @@
         "DefaultValue": "10000",
         "Suffix": "ms",
         "MaxLines": 1,
-        "Validators": [
-          {
-            "Type": "is_number",
-            "Value": {
-              "IsInteger": true,
-              "IsFloat": false
-            }
-          }
-        ],
         "Tooltip": "i18n:settings_timeout_tip"
       }
     },

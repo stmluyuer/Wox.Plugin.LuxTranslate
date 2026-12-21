@@ -119,9 +119,11 @@ function language(value: string): LanguageCode {
   return isValidLanguageCode(value) ? value : "auto"
 }
 
-function milliseconds(raw: string, fallback: number, minimum: number): number {
+function optionalInteger(raw: string, fallback: number, minimum: number, maximum: number): number | undefined {
+  if (!raw) return fallback
+  if (!/^\+?[0-9]+$/.test(raw)) return undefined
   const value = Number(raw)
-  return raw && Number.isInteger(value) && value >= minimum && value <= 2147483647 ? value : fallback
+  return value >= minimum && value <= maximum ? value : undefined
 }
 
 export class Catalog {
@@ -206,8 +208,12 @@ export class Catalog {
         values[key] = ((await this.api.GetSetting(ctx, key)) || "").trim()
       })
     )
-    this.page = new SettingsPage(values)
-    const historyLimit = Number(values.lux3_history_limit)
+    const historyLimit = optionalInteger(values.lux3_history_limit, DEFAULT_SETTINGS.historyLimit, 0, Number.MAX_SAFE_INTEGER)
+    const requestTimeoutMs = optionalInteger(values.lux3_request_timeout_ms, DEFAULT_SETTINGS.requestTimeoutMs, 1, 2147483647)
+    this.page = new SettingsPage(values, {
+      lux3_history_limit: historyLimit === undefined ? "i18n:settings_history_limit_invalid" : undefined,
+      lux3_request_timeout_ms: requestTimeoutMs === undefined ? "i18n:settings_timeout_invalid" : undefined
+    })
     const settings: Settings = {
       ...DEFAULT_SETTINGS,
       defaultSourceId: values[DEFAULT_SOURCE] || "index9",
@@ -218,10 +224,10 @@ export class Catalog {
       pairLanguage: language(values.lux3_pair_language),
       woxLanguage: this.language,
       deeplApiKey: values.lux3_deepl_api_key,
-      requestTimeoutMs: milliseconds(values.lux3_request_timeout_ms, DEFAULT_SETTINGS.requestTimeoutMs, 1),
+      requestTimeoutMs: requestTimeoutMs ?? DEFAULT_SETTINGS.requestTimeoutMs,
       showPreviewDetails: values.lux3_show_preview_details === "true",
       enableSpeechPlayback: values.lux3_enable_speech_playback === "true",
-      historyLimit: Number.isSafeInteger(historyLimit) && historyLimit >= 0 ? historyLimit : 0,
+      historyLimit: historyLimit ?? DEFAULT_SETTINGS.historyLimit,
       ocrDisplay: values.lux3_ocr_display === "panel" || values.lux3_ocr_display === "bar" || values.lux3_ocr_display === "copy" ? values.lux3_ocr_display : "auto",
       display: values.lux3_quick_display === "copy" || values.lux3_quick_display === "bar" ? values.lux3_quick_display : "panel",
       rememberRecent: values.lux3_remember_recent !== "false"
