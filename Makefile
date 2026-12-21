@@ -1,24 +1,46 @@
-.PHONY: help install reinstall clean dev lint format test build package
+.PHONY: help install reinstall clean dev lint format test legacy-test build package
+
+ifeq ($(OS),Windows_NT)
+POWERSHELL ?= powershell.exe
+else
+POWERSHELL ?= pwsh
+endif
+
+BUILD_WASM = $(POWERSHELL) -NoProfile -NonInteractive -File scripts/build-wasm.ps1
 
 help:
-	@echo "  make install   - Install dependencies from the lockfile"
-	@echo "  make reinstall - Refresh dependencies from the lockfile"
-	@echo "  make clean     - Remove dist"
-	@echo "  make dev       - Watch sources and rebuild"
-	@echo "  make lint      - Run linter"
-	@echo "  make format    - Format source and metadata"
-	@echo "  make test      - Run tests"
-	@echo "  make build     - Build LuxTranslate into dist"
-	@echo "  make package   - Build wox.plugin.luxtranslate.wox (non-Windows: -portable.wox)"
+	@echo "  make install   - Install the WASI target and fetch locked Rust dependencies"
+	@echo "  make clean     - Clean Cargo artifacts for LuxTranslate (keeps packaged files)"
+	@echo "  make dev       - Build the debug WASM module"
+	@echo "  make lint      - Run Clippy for WASI"
+	@echo "  make format    - Format the Rust sources"
+	@echo "  make test      - Run the legacy Jest suite (requires pnpm dependencies)"
+	@echo "  make build     - Assemble the WASM plugin in target/wox/dist"
+	@echo "  make package   - Build target/wox/wox.plugin.luxtranslate.wox"
 
-install:
-	pnpm install --frozen-lockfile
-
-reinstall:
-	pnpm install --frozen-lockfile --force
+install reinstall:
+	rustup target add wasm32-wasip1
+	cargo fetch --locked --target wasm32-wasip1
 
 clean:
-	node -e "require('node:fs').rmSync('dist', { recursive: true, force: true })"
+	cargo clean --package luxtranslate --target wasm32-wasip1 --target-dir target
 
-dev lint format test build package:
-	pnpm run $@
+dev:
+	cargo build --locked --target wasm32-wasip1 --target-dir target
+
+lint:
+	cargo clippy --locked --target wasm32-wasip1
+
+format:
+	cargo fmt
+
+test: legacy-test
+
+legacy-test:
+	pnpm test
+
+build:
+	$(BUILD_WASM)
+
+package:
+	$(BUILD_WASM) -Package

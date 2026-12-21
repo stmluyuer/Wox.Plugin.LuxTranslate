@@ -4,9 +4,15 @@
   "Name": "i18n:plugin_name",
   "Description": "i18n:plugin_description",
   "Author": "stmluyuer",
-  "Version": "1.1.0",
-  "MinWoxVersion": "2.5.2",
-  "Runtime": "nodejs",
+  "Version": "1.2.0",
+  "MinWoxVersion": "2.5.4",
+  "Runtime": "WASM",
+  "Permissions": {
+    "Network": ["index-translate.bilibili.com", "api-free.deepl.com"],
+    "AllowCustomNetwork": true,
+    "Capabilities": ["clipboard_write", "query_env", "audio"]
+  },
+  "TriggerDebounceMs": { "tr": 270 },
   "Website": "https://github.com/stmluyuer/Wox.Plugin.LuxTranslate",
   "I18n": {
     "en_US": {
@@ -45,7 +51,7 @@
       "settings_show_preview_details": "Expand source text",
       "settings_show_preview_details_tip": "You can still expand the source in the preview to look up words.",
       "settings_enable_speech_playback": "Show read-aloud button",
-      "settings_enable_speech_playback_tip": "Windows only. Never plays automatically.",
+      "settings_enable_speech_playback_tip": "Uses voices available in Wox. Never plays automatically.",
       "provider_openai": "OpenAI",
       "provider_claude": "Claude",
       "provider_deepseek": "DeepSeek",
@@ -64,7 +70,7 @@
       "settings_quick_display": "Typing and selections",
       "settings_display_panel": "Adaptive preview",
       "settings_display_bar": "Always expand preview",
-      "settings_display_copy": "Copy translation",
+      "settings_display_copy": "Copy if unchanged (manual on Windows)",
       "settings_remember_recent": "Recent results",
       "settings_deepl": "DeepL API key",
       "settings_deepl_tip": "Stored locally by Wox. Clear to disable DeepL. Switch back to Collapsed when done.",
@@ -82,7 +88,7 @@
       "settings_pair_auto": "Auto (English for Chinese UI, otherwise Chinese)",
       "settings_remember_on": "Keep the last two in memory",
       "settings_remember_off": "Current task only",
-      "settings_timeout_tip": "Blank uses 10000 ms. You can override this per model below.",
+      "settings_timeout_tip": "Idle gap in ms, checked on the next network event. Default 10000, overridable per model. With no response, Wox may wait up to 300 s.",
       "table_reasoning_tip": "For OpenAI and compatible endpoints that support this parameter. Use Model default for Claude and DeepSeek."
     },
     "zh_CN": {
@@ -121,7 +127,7 @@
       "settings_show_preview_details": "默认展开原文",
       "settings_show_preview_details_tip": "关闭后仍可在预览中展开原文查词。",
       "settings_enable_speech_playback": "显示朗读按钮",
-      "settings_enable_speech_playback_tip": "仅限 Windows，不会自动播放。",
+      "settings_enable_speech_playback_tip": "使用 Wox 提供的系统语音，不会自动播放。",
       "provider_openai": "OpenAI",
       "provider_claude": "Claude",
       "provider_deepseek": "DeepSeek",
@@ -140,7 +146,7 @@
       "settings_quick_display": "输入与选词",
       "settings_display_panel": "自适应预览",
       "settings_display_bar": "始终展开预览",
-      "settings_display_copy": "复制译文",
+      "settings_display_copy": "剪贴板未变时复制（Windows 手动复制）",
       "settings_remember_recent": "临时回看",
       "settings_deepl": "DeepL 密钥",
       "settings_deepl_tip": "由 Wox 保存在本机，清空后停用 DeepL。编辑后可切回“收起”。",
@@ -158,11 +164,11 @@
       "settings_pair_auto": "自动（中文界面用英文，其他用中文）",
       "settings_remember_on": "在内存中保留最近两条",
       "settings_remember_off": "仅保留当前任务",
-      "settings_timeout_tip": "留空默认 10000 毫秒。可在下方单独设置各模型的超时。",
+      "settings_timeout_tip": "收到下一次网络回调时判断空闲间隔，默认 10000 毫秒，可按模型覆盖。完全无响应时最多等待 300 秒。",
       "table_reasoning_tip": "仅适用于支持此参数的 OpenAI 或兼容接口。Claude 和 DeepSeek 请选择模型默认。"
     }
   },
-  "Entry": "index.js",
+  "Entry": "plugin.wasm",
   "Icon": "relative:images/app.svg",
   "SupportedOS": ["windows", "linux", "darwin"],
   "Features": [

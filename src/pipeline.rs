@@ -1,0 +1,468 @@
+use crate::domain::{tr, uid, Edition, Input, Link, Reading, Request, Settings, Source, Term, Unit, Usage};
+use crate::text::{
+    align_text, byte_at, context_window, continuation, detect_language, item_parts, len16, match_terms,
+    protect, re, split_text, strict_weekday, Protected, BLOCK_LIMIT, MARKER_ERROR,
+};
+pub use crate::text::{qualifier_end, waiting_on_qualifier};
+
+pub fn plan(input: &Input, s: &Settings, p: &Source, terms: &[Term], reading: Option<&Reading>) -> Edition {
+    let lang = if s.language.is_empty() { "en" } else { &s.language };
+    let reading = reading.filter(|_| !matches!(input.mode.as_str(), "single" | "book"));
+    let mut from = if !input.from.is_empty() {
+        input.from.as_str()
+    } else {
+        reading.map_or(s.from.as_str(), |r| r.from.as_str())
+    };
+    if from.is_empty() {
+        from = "auto";
+    }
+    // 日语连读中的纯汉字短语仅在前文有假名证据时固定源语言。
+    if from == "auto"
+        && re!(r"^[\u3400-\u9fff\s！？。、…]+$").is_match(&input.text)
+        && reading.is_some_and(|r| r.lines.iter().any(|l| !l.removed && detect_language(&l.text) == "ja"))
+    {
+        from = "ja";
+    }
+    let pair = match s.pair.as_str() {
+        "" | "auto" => {
+            if lang == "zh" {
+                "en"
+            } else {
+                "zh"
+            }
+        }
+        explicit => explicit,
+    };
+    let source = if from == "auto" { detect_language(&input.text) } else { from };
+    let read = input.origin != "input" || input.mode == "read" || reading.is_some();
+    let write = input.mode == "write";
+    let fallback = if write || (!read && source == lang) { pair } else { lang };
+    let to = if !input.to.is_empty() {
+        input.to.as_str()
+    } else if let Some(r) = reading.filter(|r| !r.to.is_empty()) {
+        &r.to
+    } else if !s.to.is_empty() && s.to != "auto" {
+        &s.to
+    } else {
+        fallback
+    };
+    let context = p.model() && input.mode != "single";
+    let prior =
+        reading.filter(|_| context).map(|r| context_window(&r.lines, &input.text)).unwrap_or_default();
+    let link = reading
+        .filter(|_| !prior.used.is_empty())
+        .map(|r| Link { session: r.session.clone(), lines: prior.used });
+    Edition {
+        owner: p.id.clone(),
+        provider_name: p.name.clone(),
+        origin: p.origin.clone(),
+        title: p.name.clone(),
+        from_ocr: input.origin == "ocr",
+        from: from.into(),
+        to: to.into(),
+        units: prepare(&input.text, prior.at, p.index()),
+        isolated: input.mode == "single",
+        context_kind: if reading.is_some() { "reading".into() } else { String::new() },
+        continuous: reading.is_some() || input.mode == "read",
+        task: if write { "write".into() } else { "translate".into() },
+        references: prior.references,
+        link,
+        terms: if context { match_terms(&input.text, terms) } else { Vec::new() },
+        ..Default::default()
+    }
+}
+
+pub fn prepare(text: &str, at: Option<usize>, batch: bool) -> Vec<Unit> {
+    let mut units: Vec<_> = split_text(text)
+        .into_iter()
+        .map(|part| Unit {
+            rev: uid(),
+            before: part.before,
+            fixed: part.literal,
+            pending: !part.literal,
+            text: if part.literal { part.text.clone() } else { String::new() },
+            source: part.text,
+            ..Default::default()
+        })
+        .collect();
+    let Some(at) = at.filter(|v| *v > 0) else {
+        return units;
+    };
+    let mut offset = 0;
+    for unit in &mut units {
+        let start = offset + len16(&unit.before);
+        if offset <= at && at <= start && !unit.fixed {
+            unit.continues = true;
+            return units;
+        }
+        offset = start + len16(&unit.source);
+    }
+    // 同段换屏仅在两部分仍能同一组发出时拆开，不能为书签额外发送一次请求。
+    if batch && units.len() == 1 && units[0].pending {
+        let Some(byte) = byte_at(text, at) else {
+            return units;
+        };
+        let left = text[..byte].trim_end();
+        let mut head = prepare(left, None, false);
+        let mut tail = prepare(&text[left.len()..], None, false);
+        if !head.is_empty() && !tail.is_empty() {
+            tail[0].continues = true;
+            head.extend(tail);
+            if head.iter().all(|u| u.pending) && group_len(&head, true) == head.len() {
+                return head;
+            }
+        }
+    }
+    units
+}
+
+pub fn parts_text(e: &Edition) -> String {
+    e.units.iter().filter(|u| !u.pending).flat_map(|u| [u.before.as_str(), u.text.as_str()]).collect()
+}
+
+pub fn describe_failure(message: &str, zh: bool) -> String {
+    if message == "Section alignment unavailable" {
+        tr(
+            zh,
+            "段落边界未对齐。选择继续可分开翻译余下段落。",
+            "Paragraph boundaries changed. Resume to translate the remaining passages separately.",
+        )
+    } else if message.starts_with("Word ") {
+        tr(zh, "未能在译句中定位这个词，可改选短语。", "Could not align this word. Try selecting a phrase.")
+    } else if message == "Unseparated readings" {
+        tr(
+            zh,
+            "两种读法未能分开。请单译本句或选中两句合译。",
+            "Readings not separated. Translate alone or combine explicitly.",
+        )
+    } else if message.contains("protected markers") {
+        tr(zh, "这段的格式或占位符有变化，已保留原文。", "Formatting or placeholders changed. Source kept.")
+    } else if message.starts_with("Translation incomplete") {
+        tr(zh, "响应中断，保留已完成的部分。", "Response interrupted. Finished sections are safe.")
+    } else if message.contains("HTTP 429") {
+        tr(zh, "请求过于频繁，请稍后重试。", "Rate limited. Retry later.")
+    } else if let Some(status) = re!(r"HTTP [0-9]{3}").find(message) {
+        return format!(
+            "{} · {}",
+            status.as_str(),
+            tr(zh, "服务未能完成翻译", "Provider could not complete the request")
+        );
+    } else if re!(r"(?i)timeout|timed out|超时").is_match(message) {
+        tr(zh, "请求超时，稍后可重试。", "Timed out. Retry later.")
+    } else {
+        tr(
+            zh,
+            "未收到完整译文，请检查网络或翻译源。",
+            "No complete result. Check your connection or provider.",
+        )
+    }
+    .to_owned()
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or("")
+}
+
+fn ordinary(source: &str) -> bool {
+    !source.contains("[[LX") && item_parts(first_line(source)).is_none() && protect(source).text == source
+}
+
+fn group_len(work: &[Unit], batch: bool) -> usize {
+    let first = &work[0];
+    if !batch || !ordinary(&first.source) {
+        return 1;
+    }
+    let mut size = len16(&first.source);
+    let mut count = 1;
+    for unit in work.iter().take(8).skip(1) {
+        size += len16(&unit.source) + 16;
+        if !unit.pending || size > BLOCK_LIMIT || !ordinary(&unit.source) {
+            break;
+        }
+        count += 1;
+    }
+    count
+}
+
+#[derive(Clone)]
+enum Body {
+    Group,
+    Single { packet: Protected, paired: bool, suffix: Option<String>, description: Option<Protected> },
+}
+
+#[derive(Clone)]
+pub struct Packet {
+    pub request: Request,
+    index: usize,
+    revs: Vec<String>,
+    body: Body,
+    omit_reading: bool,
+    show_fragment: bool,
+}
+
+// 终态回调之后再从当前译本取首组。之前拆过的句子会改变下标，不能把旧的组号当游标。
+pub fn next(e: &Edition, p: &Source, zh: bool) -> Result<Option<Packet>, String> {
+    if e.origin != p.origin {
+        return Err(tr(zh, "服务地址或配置已变化，请重新选择。", "Provider changed. Choose it again.").into());
+    }
+    if !p.model() && (!e.references.is_empty() || !e.terms.is_empty() || !e.tone.is_empty()) {
+        return Err(tr(
+            zh,
+            "此来源不支持参考信息，请选择模型翻译。",
+            "Choose a model to use references or terminology.",
+        )
+        .into());
+    }
+    let Some(index) = e.units.iter().position(|u| u.pending) else {
+        if e.units.iter().all(|u| u.source.trim().is_empty()) {
+            return Err(tr(zh, "没有可译文字", "No text").into());
+        }
+        return Ok(None);
+    };
+    let work = &e.units[index..];
+    let source = work[0].source.as_str();
+    let line = first_line(source);
+    let item = if p.index() && e.task == "translate" { item_parts(line) } else { None };
+    let batch = p.index() && !e.separate;
+    let separate_title = batch
+        && item.is_some()
+        && line == source
+        && work.get(1).is_some_and(|next| {
+            next.pending
+                && !next.before.is_empty()
+                && next.before.trim().is_empty()
+                && item_parts(first_line(&next.source)).is_none()
+                && !next.source.contains(['|', '\t'])
+                && len16(source) + len16(&next.source) <= BLOCK_LIMIT
+        });
+    let count = if separate_title { 2 } else { group_len(work, batch && item.is_none()) };
+    let group = &work[..count];
+    let originals = if separate_title {
+        format!("{source}{}{}", work[1].before, work[1].source)
+    } else {
+        group.iter().map(|u| u.source.as_str()).collect::<Vec<_>>().join("\n")
+    };
+
+    // 只有本篇首个实译组带上屏原文。手工添加的参考不受此限制。
+    let omit_reading = e.link.is_some() && e.units[..index].iter().any(|u| !u.fixed);
+    let mut references = if omit_reading { Vec::new() } else { e.references.clone() };
+    let mut purpose = if item.is_some() || !references.is_empty() && e.context_kind.is_empty() {
+        "context"
+    } else if !references.is_empty() {
+        &e.context_kind
+    } else {
+        ""
+    };
+    let (text, body, unprotected) = if count > 1 && !separate_title {
+        let mut text = String::new();
+        for (i, part) in group.iter().enumerate() {
+            if i != 0 {
+                text.push_str(&format!("\n[[LXB{i}]]\n"));
+            }
+            text.push_str(&part.source);
+        }
+        (text, Body::Group, false)
+    } else {
+        let packet = protect(item.map_or(source, |(name, _)| name));
+        let explanation = if item.is_some() { originals[line.len()..].trim() } else { "" };
+        let description = (!explanation.is_empty()).then(|| protect(explanation));
+        let combined =
+            if p.index() && e.units.len() == 1 && e.context_kind == "reading" && packet.text == source {
+                references.last().and_then(|s| continuation(s, source))
+            } else {
+                None
+            };
+        let paired = combined.is_some();
+        let text = if let Some(both) = combined {
+            references.clear();
+            purpose = "continuation";
+            format!("{source}\n[[LXPAIR]]\n{both}")
+        } else if let Some(detail) = &description {
+            format!("{}\n[[LXTITLE]]\n{}", packet.text, detail.text)
+        } else {
+            packet.text.clone()
+        };
+        let unprotected = !paired && packet.text == source && !source.contains("[[LX");
+        let body =
+            Body::Single { packet, paired, suffix: item.map(|(_, suffix)| suffix.to_owned()), description };
+        (text, body, unprotected)
+    };
+    Ok(Some(Packet {
+        request: Request {
+            text,
+            from: e.from.clone(),
+            to: e.to.clone(),
+            task: e.task.clone(),
+            purpose: purpose.into(),
+            references,
+            terms: match_terms(&originals, &e.terms),
+            tone: e.tone.clone(),
+            ..Default::default()
+        },
+        index,
+        revs: group.iter().map(|u| u.rev.clone()).collect(),
+        body,
+        omit_reading,
+        show_fragment: unprotected && !waiting_on_qualifier(&e.units),
+    }))
+}
+
+fn split_pair<'a>(text: &'a str, marker: &str) -> Option<(&'a str, &'a str)> {
+    let (first, second) = text.split_once(marker)?;
+    let (first, second) = (first.trim(), second.trim());
+    (!first.is_empty() && !second.is_empty() && !second.contains(marker)).then_some((first, second))
+}
+
+fn append(out: &mut Vec<Unit>, unit: &Unit, result: &str, strict: bool, omit_reading: bool) {
+    let corrected;
+    let translation = if strict {
+        corrected = strict_weekday(&unit.source, result);
+        &corrected
+    } else {
+        result
+    };
+    for (i, (source, text)) in align_text(&unit.source, translation).into_iter().enumerate() {
+        // 首句沿用待译块的身份，便于把同一中断任务的补译尾段接回旧修订。
+        out.push(Unit {
+            rev: if i == 0 && !unit.rev.is_empty() { unit.rev.clone() } else { uid() },
+            before: if i == 0 { unit.before.clone() } else { String::new() },
+            source: source.to_owned(),
+            text: text.to_owned(),
+            continues: i == 0 && unit.continues,
+            no_context: omit_reading,
+            ..Default::default()
+        });
+    }
+}
+
+const MISALIGNED: &str = "Section alignment unavailable";
+
+impl Packet {
+    fn matches(&self, e: &Edition) -> bool {
+        e.units.get(self.index..self.index + self.revs.len()).is_some_and(|units| {
+            units.iter().zip(&self.revs).all(|(unit, rev)| unit.pending && unit.rev == *rev)
+        })
+    }
+
+    pub fn preview(&self, e: &Edition, partial: &str) -> Option<String> {
+        if !self.show_fragment || !self.matches(e) || partial.contains("[[LX") {
+            return None;
+        }
+        let mut text: String =
+            e.units[..self.index].iter().flat_map(|u| [u.before.as_str(), u.text.as_str()]).collect();
+        text.push_str(&e.units[self.index].before);
+        text.push_str(partial);
+        Some(text.trim_start().to_owned())
+    }
+
+    pub fn apply(self, e: &mut Edition, translation: &str, zh: bool) -> Result<(), String> {
+        if !self.matches(e) {
+            return Err(tr(
+                zh,
+                "待译段落已变化，请重新选择。",
+                "Pending passages changed. Choose them again.",
+            )
+            .into());
+        }
+        // 先在局部缓冲区恢复整组、检查标记和读法，全部成立后才能替换待译块。
+        let (built, alternative) = self.restore(e, translation.trim()).map_err(|message| {
+            if message == MISALIGNED {
+                e.separate = true;
+            }
+            describe_failure(message, zh)
+        })?;
+        if let Some(variant) = alternative {
+            e.ambiguous = true;
+            e.alternative = variant;
+        }
+        e.units.splice(self.index..self.index + self.revs.len(), built);
+        e.fragment.clear();
+        e.error.clear();
+        Ok(())
+    }
+
+    fn restore(&self, e: &Edition, translated: &str) -> Result<(Vec<Unit>, Option<String>), &'static str> {
+        let work = &e.units[self.index..self.index + self.revs.len()];
+        let strict = e.to == "en" && e.task == "write";
+        let mut built = Vec::new();
+        let add =
+            |out: &mut Vec<Unit>, unit: &Unit, text: &str| append(out, unit, text, strict, self.omit_reading);
+        let Body::Single { packet, paired, suffix, description } = &self.body else {
+            let mut remaining = translated;
+            for (i, unit) in work.iter().enumerate() {
+                let section = if i + 1 < work.len() {
+                    let marker = format!("[[LXB{}]]", i + 1);
+                    let (part, rest) = remaining.split_once(&marker).ok_or(MISALIGNED)?;
+                    remaining = rest;
+                    part.trim()
+                } else {
+                    remaining.trim()
+                };
+                if section.is_empty() || section.contains("[[LX") {
+                    return Err(MISALIGNED);
+                }
+                add(&mut built, unit, section);
+            }
+            return Ok((built, None));
+        };
+
+        let (primary, alternative) = if *paired {
+            let (a, b) = split_pair(translated, "[[LXPAIR]]").ok_or("Unseparated readings")?;
+            (a, Some(b.to_owned()))
+        } else {
+            (translated, None)
+        };
+        let (name, detail) = if let Some(description) = description {
+            let error = if work.len() > 1 { MISALIGNED } else { MARKER_ERROR };
+            let (name, part) = split_pair(primary, "[[LXTITLE]]").ok_or(error)?;
+            (name, description.restore(part)?)
+        } else {
+            (primary, String::new())
+        };
+        let mut result = packet.restore(name)?;
+        if result.is_empty() {
+            return Err("Empty translation");
+        }
+        if let Some(suffix) = suffix {
+            result = re!(r"\s*[×✕]\s*[0-9]+\s*$").replace(&result, "").into_owned();
+            result.push_str(suffix);
+        }
+        if !work.iter().any(|u| u.source.contains("[[LX"))
+            && (result.contains("[[LX")
+                || detail.contains("[[LX")
+                || alternative.as_ref().is_some_and(|s| s.contains("[[LX")))
+        {
+            return Err(MARKER_ERROR);
+        }
+        let first = &work[0];
+        if detail.is_empty() {
+            add(&mut built, first, &result);
+        } else {
+            // 物品名独立复制；说明句的修订身份用于以后核对用途，不能改取任意相邻段。
+            let line = first_line(&first.source);
+            let mut title = first.clone();
+            title.source = line.to_owned();
+            add(&mut built, &title, &result);
+            let begin = built.len();
+            let inline;
+            let explanation = if let Some(unit) = work.get(1) {
+                unit
+            } else {
+                let rest = &first.source[line.len()..];
+                let offset = rest.len() - rest.trim_start().len();
+                inline = Unit {
+                    source: rest.trim().to_owned(),
+                    before: rest[..offset].to_owned(),
+                    ..Default::default()
+                };
+                &inline
+            };
+            add(&mut built, explanation, &detail);
+            if !e.isolated {
+                let keys = built[begin..].iter().map(|u| u.rev.clone()).collect();
+                built[begin - 1].usage = Some(Usage { keys, text: explanation.source.clone() });
+            }
+        }
+        Ok((built, alternative))
+    }
+}

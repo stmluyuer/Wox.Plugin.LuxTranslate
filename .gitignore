@@ -3,6 +3,7 @@ node_modules/
 .pnpm-store/
 
 # Build and coverage output
+/target/
 dist/
 coverage/
 .nyc_output/

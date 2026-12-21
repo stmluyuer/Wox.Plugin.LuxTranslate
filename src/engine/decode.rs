@@ -1,0 +1,321 @@
+use crate::domain::{tr, Request, Settings, Source};
+use serde_json::Value;
+use std::mem;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Protocol {
+    Chat,
+    Claude,
+    DeepL,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Wire {
+    Undecided,
+    Json,
+    Events,
+}
+
+pub struct Decoder {
+    protocol: Protocol,
+    zh: bool,
+    word: bool,
+    protected: bool,
+    limit: usize,
+    received: usize,
+    wire: Wire,
+    // JSON 暂存整个响应；SSE 只保留当前未结束的一行和一个事件。
+    pending: String,
+    skip_lf: bool,
+    data: String,
+    event_error: bool,
+    output: String,
+    complete: bool,
+}
+
+impl Decoder {
+    pub(super) fn new(p: &Source, s: &Settings, r: &Request) -> Self {
+        let protocol = match p.provider.as_str() {
+            "claude" => Protocol::Claude,
+            "deepl" => Protocol::DeepL,
+            _ => Protocol::Chat,
+        };
+        let word = p.index() && r.purpose == "word" && r.word_offset.is_some();
+        let limit = if protocol == Protocol::DeepL {
+            512 * 1024
+        } else if word {
+            2 * 1024 * 1024
+        } else {
+            5 * 1024 * 1024
+        };
+        Self {
+            protocol,
+            zh: s.zh,
+            word,
+            protected: r.text.contains("[[LX"),
+            limit,
+            received: 0,
+            wire: Wire::Undecided,
+            pending: String::new(),
+            skip_lf: false,
+            data: String::new(),
+            event_error: false,
+            output: String::new(),
+            complete: false,
+        }
+    }
+
+    pub(super) fn limit(&self) -> usize {
+        self.limit
+    }
+
+    pub fn push(&mut self, mut text: &str) -> Result<(), String> {
+        if text.len() > self.limit - self.received {
+            return Err(tr(self.zh, "响应超过大小上限。", "Response size limit exceeded.").into());
+        }
+        self.received += text.len();
+        if self.wire == Wire::Undecided {
+            // 自配端点可能忽略 stream 并直接给普通 JSON，不能因此再提交原文。
+            text = text.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\u{feff}');
+            if text.is_empty() {
+                return Ok(());
+            }
+            self.wire = if text.starts_with('{') || self.protocol == Protocol::DeepL {
+                Wire::Json
+            } else {
+                Wire::Events
+            };
+        }
+        if self.wire == Wire::Json {
+            self.pending.push_str(text);
+            return Ok(());
+        }
+        while !text.is_empty() {
+            // CR 自身即可结束一行；跨分片的 CRLF 只能算一次。
+            if self.skip_lf {
+                text = text.strip_prefix('\n').unwrap_or(text);
+                self.skip_lf = false;
+            }
+            let Some(end) = text.find(['\r', '\n']) else {
+                self.pending.push_str(text);
+                break;
+            };
+            self.pending.push_str(&text[..end]);
+            self.skip_lf = text.as_bytes()[end] == b'\r';
+            text = &text[end + 1..];
+            self.line()?;
+        }
+        Ok(())
+    }
+
+    fn line(&mut self) -> Result<(), String> {
+        if self.pending.is_empty() {
+            return self.event();
+        }
+        let (key, value) = self.pending.split_once(':').unwrap_or((&self.pending, ""));
+        let value = value.strip_prefix(' ').unwrap_or(value);
+        match key {
+            "data" => {
+                self.data.push_str(value);
+                self.data.push('\n');
+            }
+            "event" => self.event_error = value.trim() == "error",
+            _ => {}
+        }
+        self.pending.clear();
+        Ok(())
+    }
+
+    fn event(&mut self) -> Result<(), String> {
+        if self.event_error {
+            return Err(self.service_error());
+        }
+        if self.data.is_empty() {
+            return Ok(());
+        }
+        let mut data = mem::take(&mut self.data);
+        let result = match data.trim() {
+            "" => Ok(()),
+            "[DONE]" if self.protocol == Protocol::Chat => {
+                self.complete = true;
+                Ok(())
+            }
+            payload => self.consume(payload, true),
+        };
+        data.clear();
+        self.data = data;
+        result
+    }
+
+    fn service_error(&self) -> String {
+        // 错误对象、解析异常和停止原因均可能回显正文、图片或自配请求头。
+        tr(
+            self.zh,
+            "服务返回错误，请检查服务和模型配置。",
+            "Service error. Check the service and model settings.",
+        )
+        .into()
+    }
+
+    fn consume(&mut self, payload: &str, stream: bool) -> Result<(), String> {
+        let doc: Value = serde_json::from_str(payload).map_err(|_| {
+            if stream {
+                tr(self.zh, "流式数据格式异常。", "Invalid stream data.")
+            } else {
+                tr(self.zh, "响应格式异常。", "Invalid JSON response.")
+            }
+        })?;
+        if !doc.is_object() || !doc["error"].is_null() || doc["type"] == "error" {
+            return Err(self.service_error());
+        }
+        let mut reason = None;
+        match self.protocol {
+            Protocol::DeepL => {
+                if let Some(text) = doc["translations"][0]["text"].as_str() {
+                    self.output.push_str(text);
+                }
+            }
+            Protocol::Chat => {
+                let choice = &doc["choices"][0];
+                let message = if stream { &choice["delta"] } else { &choice["message"] };
+                if let Some(text) = message["content"].as_str() {
+                    self.output.push_str(text);
+                }
+                reason = choice["finish_reason"].as_str();
+            }
+            Protocol::Claude if stream => {
+                let delta = &doc["delta"];
+                let block = &doc["content_block"];
+                let text = match doc["type"].as_str() {
+                    Some("content_block_start") if block["type"] == "text" => block["text"].as_str(),
+                    Some("content_block_delta") if delta["type"] == "text_delta" => delta["text"].as_str(),
+                    Some("message_stop") => {
+                        self.complete = true;
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some(text) = text {
+                    self.output.push_str(text);
+                }
+                reason = delta["stop_reason"].as_str();
+            }
+            Protocol::Claude => {
+                if let Some(parts) = doc["content"].as_array() {
+                    for part in parts.iter().filter(|part| part["type"] == "text") {
+                        if let Some(text) = part["text"].as_str() {
+                            self.output.push_str(text);
+                        }
+                    }
+                }
+                reason = doc["stop_reason"].as_str();
+            }
+        }
+        // 终止事件可能和最后一段正文同包。先保存片段，再决定是否允许当作译文。
+        match reason {
+            Some("stop" | "end_turn" | "stop_sequence") => self.complete = true,
+            Some("length" | "max_tokens") => {
+                return Err(tr(
+                    self.zh,
+                    "译文不完整：达到输出长度上限。",
+                    "Translation incomplete: output limit reached.",
+                )
+                .into())
+            }
+            Some("") | None => {}
+            Some(_) => {
+                return Err(tr(
+                    self.zh,
+                    "译文不完整：模型提前停止。",
+                    "Translation incomplete: model stopped early.",
+                )
+                .into())
+            }
+        }
+        if !stream {
+            self.complete = true;
+        }
+        Ok(())
+    }
+
+    fn visible(&self) -> &str {
+        if self.protocol == Protocol::DeepL {
+            return &self.output;
+        }
+        // 部分兼容模型还会把思考块写在正文前。开标签和闭标签都可能跨包。
+        let mut text = self.output.as_str();
+        loop {
+            let start = text.trim_start();
+            if "<think>".starts_with(start) {
+                return "";
+            }
+            if !start.starts_with("<think>") {
+                return text;
+            }
+            let Some((_, rest)) = start.split_once("</think>") else {
+                return "";
+            };
+            text = rest.trim_start();
+        }
+    }
+
+    pub fn partial(&self) -> String {
+        if self.word || self.protected {
+            return String::new();
+        }
+        let text = self.visible();
+        if text.contains("[[LX") {
+            return String::new();
+        }
+        for suffix in ["[[L", "[[", "["] {
+            if let Some(prefix) = text.strip_suffix(suffix) {
+                return prefix.to_owned();
+            }
+        }
+        text.to_owned()
+    }
+
+    pub fn finish(&mut self) -> Result<String, String> {
+        match self.wire {
+            Wire::Undecided => return Err(tr(self.zh, "未返回响应正文。", "Empty response.").into()),
+            Wire::Json => {
+                let payload = mem::take(&mut self.pending);
+                self.consume(&payload, false)?;
+            }
+            Wire::Events => {
+                if !self.pending.is_empty() {
+                    self.line()?;
+                }
+                self.event()?;
+            }
+        }
+        if !self.complete {
+            return Err(tr(
+                self.zh,
+                "译文不完整：未收到结束标记。",
+                "Translation incomplete: no completion marker.",
+            )
+            .into());
+        }
+        let text = self.visible();
+        if text.trim().is_empty() {
+            return Err(tr(self.zh, "未返回译文。", "No translation returned.").into());
+        }
+        if self.word {
+            let error = tr(self.zh, "无法定位所选词的译文。", "Word alignment unavailable.");
+            let (_, tail) = text.split_once("[[LX1]]").ok_or(error)?;
+            let (word, _) = tail.split_once("[[LX2]]").ok_or(error)?;
+            if text.matches("[[LX").count() != 2 || word.trim().is_empty() {
+                return Err(error.into());
+            }
+            return Ok(word.trim().to_owned());
+        }
+        // 正文自带的保护标记由文本层按段身份回填；拒绝模型凭空生成的控制标记。
+        if !self.protected && text.contains("[[LX") {
+            return Err(
+                tr(self.zh, "译文包含意外的内部标记。", "Unexpected markers in the translation.").into()
+            );
+        }
+        Ok(text.to_owned())
+    }
+}

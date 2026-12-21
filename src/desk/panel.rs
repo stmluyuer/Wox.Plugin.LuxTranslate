@@ -1,0 +1,316 @@
+use super::*;
+use crate::{native, view};
+
+fn joined(parts: Vec<String>) -> String {
+    parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("   ·   ")
+}
+
+impl App {
+    pub fn result_row(&self, d: &Entry, f: Focus) -> Row {
+        let zh = self.settings.zh;
+        let t = |cn: &'static str, en: &'static str| tr(zh, cn, en);
+        let Some(index) = f.index(d) else {
+            return Row::new(self.expired(), "");
+        };
+        let e = f.overlay.as_deref().unwrap_or(&d.editions[index]);
+        let selected = f.section.and_then(|i| e.units.get(i));
+        if let Some(i) = f.section {
+            let Some(u) = selected else {
+                return Row::new(self.expired(), "");
+            };
+            if u.pending {
+                let mut row =
+                    Row::new(format!("§{} · {}", i + 1, t("待续译", "Pending")), view::brief(&u.source, 68))
+                        .body(&u.source)
+                        .actions(vec![
+                            Action::go(t("回全文续译", "Resume from whole text"), format!("/entry {}", d.id)),
+                            Action::copy(t("复制原文", "Copy source"), &u.source),
+                        ]);
+                row.focus = Some(f);
+                return row;
+            }
+        }
+        let (raw, target) = pair(e, f.section);
+        let scope = if f.section.is_none() && e.units.iter().any(|u| u.pending) {
+            revisions::pending_scope(e)
+        } else {
+            revisions::scope_of(e, f.section)
+        };
+        let basis = revisions::basis(&self.book, d, &scope, f.section);
+        let candidate = index != d.active;
+        let parallel = f.parallel && f.section.is_none() && d.prior.is_empty();
+        let placement =
+            if candidate && f.section.is_some() { revisions::placement(d.current(), e) } else { None };
+        let waiting = !e.complete() && pipeline::waiting_on_qualifier(&e.units);
+        let done = e.complete() || (f.section.is_some() && !waiting);
+        let qualifier = pipeline::qualifier_end(&e.units).is_some();
+        let reading = if done && f.section.is_none() { text::reading_view(&e.units, zh) } else { None };
+        let interpretations =
+            if done && f.section.is_none() { text::alternatives(e, &target, zh) } else { String::new() };
+        let has_two = !interpretations.is_empty();
+        let copy = if has_two {
+            target.clone()
+        } else {
+            reading.as_ref().map_or_else(|| target.clone(), |r| r.fresh.clone())
+        };
+        let mut notes = if done { text::quality_notes(&raw, &target, zh) } else { Vec::new() };
+        let identity = text::identity_notice(&raw, &target, &scope.from, &scope.to, zh);
+        if e.unchanged {
+            notes.insert(
+                0,
+                t("译文未变化 · 已保留当前参考", "Same translation · Reference retained here").into(),
+            );
+        } else if done && !identity.is_empty() {
+            notes.insert(0, identity);
+        } else if done
+            && scope.references.is_empty()
+            && scope.terms.is_empty()
+            && text::item_parts(&raw).is_some()
+            && target.contains(['/', '／'])
+        {
+            notes.insert(0, t("用途待定 · Ctrl+G 补说明", "Context missing · Ctrl+G to clarify").into());
+        }
+        if basis.unavailable {
+            notes.insert(
+                0,
+                t("部分参考或词条未保留 · Ctrl+G 补充", "Some context unavailable · Ctrl+G to add").into(),
+            );
+        } else if basis.changed {
+            notes.insert(
+                0,
+                t("参考已更正 · 下次重译用新原文", "Context corrected for the next revision").into(),
+            );
+        }
+        if placement.as_ref().is_some_and(|p| p.conflict) {
+            notes.insert(
+                0,
+                t("同一处已有修改 · 采用前对照", "Overlapping changes · Compare before replacing").into(),
+            );
+        }
+        let mut used = scope.references.clone();
+        if let Some(usage) = selected.and_then(|u| u.usage.as_ref()).filter(|x| !x.text.is_empty()) {
+            used.push(usage.text.clone());
+        }
+        let mut refs = basis.references.clone();
+        if !basis.detail.is_empty() {
+            refs.push(basis.detail.clone());
+        }
+        let mut extras = Vec::new();
+        if !used.is_empty() {
+            extras.push(format!("{}\n{}", t("当时的参考", "Context used"), used.join("\n\n")));
+        }
+        if !refs.is_empty() && (basis.changed || basis.unavailable || !basis.detail.is_empty()) {
+            extras.push(format!("{}\n{}", t("下次重译参考", "Context for revision"), refs.join("\n\n")));
+        }
+        if !scope.terms.is_empty() {
+            let mut lines = vec![t("词条", "Terms").to_owned()];
+            for term in &scope.terms {
+                let note = if term.note.is_empty() { String::new() } else { format!(" · {}", term.note) };
+                lines.push(format!("{} → {}{note}", term.source, term.target));
+            }
+            extras.push(lines.join("\n"));
+        }
+
+        let mut caption = Vec::new();
+        if candidate && done && !parallel {
+            caption.push(
+                if placement.as_ref().is_some_and(|p| p.applied) {
+                    t("已采用此段", "Section in use")
+                } else if f.section.is_none() && d.current().units.iter().any(|u| !u.parents.is_empty()) {
+                    t("整篇版本", "Whole version")
+                } else {
+                    t("候选", "Alternative")
+                }
+                .to_owned(),
+            );
+        }
+        let section = f
+            .section
+            .map(|i| format!("§{}", placement.as_ref().map_or(i, |p| p.start) + 1))
+            .unwrap_or_default();
+        caption.push(section.clone());
+        let body = if waiting {
+            String::new()
+        } else if !done {
+            pipeline::parts_text(e)
+        } else if has_two {
+            interpretations
+        } else {
+            target.clone()
+        };
+        caption.push(if done {
+            if has_two {
+                body.clone()
+            } else {
+                copy.clone()
+            }
+        } else if d.editions.len() > 1 || e.error.is_empty() {
+            t("翻译未完成", "Translation incomplete").into()
+        } else {
+            e.error.clone()
+        });
+        let mut meta = vec![section, info(&scope)];
+        if f.section.is_none() {
+            let mut providers = Vec::new();
+            for u in e.units.iter().filter(|u| !u.fixed && !u.pending) {
+                let name = u.scope.as_deref().unwrap_or(e).provider_name.as_str();
+                if !providers.contains(&name) {
+                    providers.push(name);
+                }
+            }
+            if providers.len() > 1 || providers.first().is_some_and(|p| *p != scope.provider_name.as_str()) {
+                meta.push(format!("{}{}", t("已译段：", "Translated by: "), providers.join(" + ")));
+            }
+        }
+        if !done {
+            meta.push(e.error.clone());
+            if let Some(next) = e.units.iter().find(|u| u.pending) {
+                meta.push(format!("{}{}", t("待续：", "Next: "), view::brief(&next.source, 40)));
+            }
+        }
+        if e.paused {
+            meta.push(t("连读暂停 · 本次未带前文", "Reading paused · No context").into());
+        } else if e.continuous {
+            meta.push(t("连读", "Reading").into());
+        }
+        if selected.is_some_and(|u| u.continues) || reading.is_some() {
+            meta.push(t("从这里接读", "Continue here").into());
+        }
+        if qualifier {
+            meta.push(t("含限制条件，请看完整译文", "Conditions apply · Read in full").into());
+        }
+        if e.units.iter().all(|u| u.fixed) {
+            meta.push(t("原样保留 · 无须翻译", "Kept unchanged").into());
+        }
+        if !used.is_empty() {
+            meta.push(format!("{}{}", t("参考 ", "Context "), used.len()));
+        }
+        if !scope.terms.is_empty() {
+            meta.push(format!("{}{}", t("词条 ", "Terms "), scope.terms.len()));
+        }
+        let detail = joined(meta);
+        let subtitle = if parallel || (!done && d.editions.len() > 1) {
+            scope.provider_name.clone()
+        } else {
+            joined(vec![notes.join(" · "), detail.clone()])
+        };
+        let mut actions = self.result_actions(
+            d,
+            &f,
+            e,
+            &scope,
+            &basis,
+            &raw,
+            &target,
+            done,
+            &copy,
+            reading.is_some(),
+            has_two,
+        );
+        let mut row = Row::new(joined(caption), subtitle);
+        let compact = f.compact
+            && done
+            && !candidate
+            && !qualifier
+            && !e.continuous
+            && !e.ambiguous
+            && notes.is_empty()
+            && !has_two
+            && used.is_empty()
+            && reading.is_none()
+            && text::len16(&target) <= 36
+            && !target.contains(['\r', '\n']);
+        if compact {
+            // SDK 0.1.9 没有 DefaultHidden，行上保留复制与明确的展开动作。展开只读已完成结果。
+            let opened = f.clone().compact(false);
+            actions.insert(
+                1.min(actions.len()),
+                Action::new(
+                    t("展开译文和原文", "Expand translation and source"),
+                    move |app, _, id| app.repaint(id, &opened),
+                )
+                .key("ctrl+space"),
+            );
+            row.focus = Some(f);
+            return row.actions(actions);
+        }
+
+        let (before, old) = if candidate && done && !parallel {
+            if f.section.is_none() {
+                pair(d.current(), None)
+            } else if let Some(at) = placement.as_ref() {
+                let span = &d.current().units[at.start..at.start + at.ids.len()];
+                let left: String = span.iter().flat_map(|u| [u.before.as_str(), u.source.as_str()]).collect();
+                let right: String = span.iter().flat_map(|u| [u.before.as_str(), u.text.as_str()]).collect();
+                (left.trim().into(), right.trim().into())
+            } else {
+                Default::default()
+            }
+        } else {
+            Default::default()
+        };
+        let mut outline = Vec::new();
+        if f.section.is_none() && !candidate && !waiting && !has_two && needs_navigation(e) {
+            for (i, u) in e
+                .units
+                .iter()
+                .enumerate()
+                .filter(|(_, u)| !u.pending && !u.fixed && !u.text.trim().is_empty())
+            {
+                outline.push((i, view::brief(&u.text, 96)));
+            }
+        }
+        let inline = reading.filter(|_| !has_two).map(|read| {
+            let old: String =
+                e.units[..read.start].iter().flat_map(|u| [u.before.as_str(), u.text.as_str()]).collect();
+            (read.fresh, old)
+        });
+        let has = |name: &str| actions.iter().any(|a| a.name == name);
+        let mut panel = native::Panel {
+            id: row.doc.clone(),
+            zh,
+            detail,
+            old,
+            notes,
+            outline,
+            section: f.section,
+            revised_from: if before != raw { before } else { String::new() },
+            candidates: candidate && done && !parallel,
+            return_full: has("full"),
+            without: has("without"),
+            refine: has("refine"),
+            adopt: has("adopt"),
+            back: has("back"),
+            undo: has("undo"),
+            retry: has("retry"),
+            capture: has("capture"),
+            continued: if has_two { e.alternative.clone() } else { String::new() },
+            done_text: if !done && !waiting { body.clone() } else { String::new() },
+            interrupted: if !done && !waiting { e.fragment.clone() } else { String::new() },
+            withheld: waiting,
+            reading: inline,
+            show_source: self.settings.details || f.section.is_some() || !done,
+            lookup: done
+                && self
+                    .settings
+                    .source("index9")
+                    .is_some_and(|p| p.origin == scope.origin && self.book.ok(p)),
+            reference_target: self
+                .settings
+                .source(&self.note_provider(&scope))
+                .map(|p| p.name.clone())
+                .unwrap_or_default(),
+            edit_target: scope.provider_name,
+            context: refs.join("\n"),
+            extras: extras.join("\n\n"),
+            raw,
+            text: body,
+            copy_text: if done { target } else { String::new() },
+            ..native::Panel::default()
+        };
+        panel.bind_units(selected.map(std::slice::from_ref).unwrap_or(&e.units));
+        row.surface = Surface::Panel(Box::new(panel), Box::default());
+        row.focus = Some(f);
+        row.actions(actions)
+    }
+}

@@ -7,7 +7,21 @@ on:
     branches: [main, master]
 
 jobs:
-  test:
+  wasm:
+    name: Package Wox WASM
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install WASI target
+        run: rustup target add wasm32-wasip1
+
+      - name: Build and package
+        run: pwsh -NoProfile -NonInteractive -File scripts/build-wasm.ps1 -Package
+
+  legacy-jest:
+    name: Legacy TypeScript behavior (Jest)
     runs-on: ubuntu-latest
 
     steps:
@@ -26,8 +40,5 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run tests
+      - name: Run legacy tests
         run: pnpm test
-
-      - name: Build plugin
-        run: pnpm build

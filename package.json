@@ -1,7 +1,8 @@
 {
   "name": "lux-translate",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
+  "description": "Legacy TypeScript and Jest workspace. Cargo.toml owns the WASM release version.",
   "license": "MIT",
   "packageManager": "pnpm@10.18.1",
   "repository": {
@@ -13,7 +14,7 @@
     "format": "prettier --write \"src/**/*.ts\" package.json plugin.json README.md README.en.md",
     "build": "node scripts/build.mjs",
     "test": "jest --runInBand",
-    "dev": "nodemon --watch src --watch images --watch plugin.json --watch scripts/build.mjs --ext ts,cs,svg,json,mjs --exec \"node scripts/build.mjs\"",
+    "dev": "nodemon --watch src --watch images --watch plugin.json --watch Cargo.toml --watch Cargo.lock --watch scripts/build-wasm.ps1 --ext rs,svg,json,toml,lock,ps1 --exec \"node scripts/build.mjs\"",
     "package": "node scripts/package.mjs"
   },
   "devDependencies": {
