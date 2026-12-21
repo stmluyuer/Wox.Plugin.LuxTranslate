@@ -9,6 +9,9 @@ const DEFAULT_SOURCE: &str = "lux3_default_provider";
 const SELECTED: &str = "lux3_visible_providers";
 const MODELS: &str = "lux3_llm_provider_table";
 const SECTION: &str = "lux3_settings_section";
+const TIMEOUT: &str = "lux3_request_timeout_ms";
+const HISTORY_LIMIT: &str = "lux3_history_limit";
+const DEFAULT_TIMEOUT_MS: i32 = 10_000;
 const KEYS: &[&str] = &[
     DEFAULT_SOURCE,
     SELECTED,
@@ -18,8 +21,8 @@ const KEYS: &[&str] = &[
     "lux3_default_target_language",
     "lux3_pair_language",
     "lux3_deepl_api_key",
-    "lux3_request_timeout_ms",
-    "lux3_history_limit",
+    TIMEOUT,
+    HISTORY_LIMIT,
     "lux3_show_preview_details",
     "lux3_enable_speech_playback",
     "lux3_quick_display",
@@ -53,6 +56,25 @@ fn language(s: &str) -> &str {
     match s {
         "zh" | "en" | "ja" | "ko" | "ru" | "ar" | "fr" | "de" => s,
         _ => "auto",
+    }
+}
+
+// Wox 切组时也会校验动态控件的空串。留空表示使用默认值，只有非空非法输入才需要提示。
+fn timeout_ms(raw: &str) -> Option<i32> {
+    match raw.trim() {
+        "" => Some(DEFAULT_TIMEOUT_MS),
+        text => text.parse::<i32>().ok().filter(|&v| v > 0),
+    }
+}
+
+fn history_limit(raw: &str) -> Option<usize> {
+    match raw.trim() {
+        "" => Some(0),
+        text => text
+            .parse::<u64>()
+            .ok()
+            .filter(|&v| v <= 9_007_199_254_740_991)
+            .map(|v| v.min(500) as usize),
     }
 }
 
@@ -201,13 +223,8 @@ impl Catalog {
             from: language(&values["lux3_default_source_language"]).to_owned(),
             to: language(&values["lux3_default_target_language"]).to_owned(),
             pair: language(&values["lux3_pair_language"]).to_owned(),
-            timeout_ms: values["lux3_request_timeout_ms"].parse().ok().filter(|v| *v > 0).unwrap_or(10000),
-            history_limit: values["lux3_history_limit"]
-                .parse::<u64>()
-                .ok()
-                .filter(|&v| v <= 9_007_199_254_740_991)
-                .unwrap_or(0)
-                .min(500) as usize,
+            timeout_ms: timeout_ms(&values[TIMEOUT]).unwrap_or(DEFAULT_TIMEOUT_MS),
+            history_limit: history_limit(&values[HISTORY_LIMIT]).unwrap_or(0),
             details: values["lux3_show_preview_details"] == "true",
             speech: values["lux3_enable_speech_playback"] == "true",
             display: match values["lux3_quick_display"].as_str() {
@@ -292,8 +309,17 @@ impl Catalog {
         };
         field["DisabledInPlatforms"] = json!([]);
         field["IsPlatformSpecific"] = json!(false);
-        // 动态控件先读取清单空值。单选把空串映到默认项，不能借此写回默认设置。
         let value = &mut field["Value"];
+        match key {
+            HISTORY_LIMIT if history_limit(&read_setting(ctx, key)?).is_none() => {
+                value["Label"] = json!("i18n:settings_history_limit_invalid");
+            }
+            TIMEOUT if timeout_ms(&read_setting(ctx, key)?).is_none() => {
+                value["Label"] = json!("i18n:settings_timeout_invalid");
+            }
+            _ => {}
+        }
+        // 动态控件先读取清单空值。单选把空串映到默认项，不能借此写回默认设置。
         if key != SELECTED && value["Options"].is_array() && read_setting(ctx, key)?.trim().is_empty() {
             let default = value["DefaultValue"].clone();
             if let Some(options) = value["Options"].as_array_mut() {

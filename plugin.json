@@ -46,8 +46,10 @@
       "settings_pair_language": "Paired language",
       "settings_pair_language_tip": "With an automatic target, text in the Wox interface language translates into this language. Other text translates into the interface language.",
       "settings_timeout": "Request timeout",
+      "settings_timeout_invalid": "Invalid timeout (using 10000 ms)",
       "settings_history_limit": "Saved history limit",
-      "settings_history_limit_tip": "Blank or 0 turns saving off. History includes source text and translations.",
+      "settings_history_limit_invalid": "Invalid history limit (saving off)",
+      "settings_history_limit_tip": "Enter a non-negative integer. Blank or 0 turns saving off. History includes source text and translations.",
       "settings_show_preview_details": "Expand source text",
       "settings_show_preview_details_tip": "You can still expand the source in the preview to look up words.",
       "settings_enable_speech_playback": "Show read-aloud button",
@@ -88,7 +90,7 @@
       "settings_pair_auto": "Auto (English for Chinese UI, otherwise Chinese)",
       "settings_remember_on": "Keep the last two in memory",
       "settings_remember_off": "Current task only",
-      "settings_timeout_tip": "Idle gap in ms, checked on the next network event. Default 10000, overridable per model. With no response, Wox may wait up to 300 s.",
+      "settings_timeout_tip": "Enter a positive integer up to 2147483647. Blank uses 10000 ms. The idle gap is checked on the next network event. Models may override it. With no response, Wox may wait up to 300 s.",
       "table_reasoning_tip": "For OpenAI and compatible endpoints that support this parameter. Use Model default for Claude and DeepSeek."
     },
     "zh_CN": {
@@ -122,8 +124,10 @@
       "settings_pair_language": "配对语言",
       "settings_pair_language_tip": "仅在目标语言为自动时生效。原文与 Wox 界面同语时译成此语言，否则译成界面语言。",
       "settings_timeout": "请求超时",
+      "settings_timeout_invalid": "超时值无效（使用 10000 毫秒）",
       "settings_history_limit": "本机历史条数",
-      "settings_history_limit_tip": "留空或填 0 不保存。开启后在本机保留原文和译文。",
+      "settings_history_limit_invalid": "历史条数无效（不保存）",
+      "settings_history_limit_tip": "请输入非负整数，留空或填 0 不保存。开启后在本机保留原文和译文。",
       "settings_show_preview_details": "默认展开原文",
       "settings_show_preview_details_tip": "关闭后仍可在预览中展开原文查词。",
       "settings_enable_speech_playback": "显示朗读按钮",
@@ -164,7 +168,7 @@
       "settings_pair_auto": "自动（中文界面用英文，其他用中文）",
       "settings_remember_on": "在内存中保留最近两条",
       "settings_remember_off": "仅保留当前任务",
-      "settings_timeout_tip": "收到下一次网络回调时判断空闲间隔，默认 10000 毫秒，可按模型覆盖。完全无响应时最多等待 300 秒。",
+      "settings_timeout_tip": "请输入不超过 2147483647 的正整数，留空默认 10000 毫秒。收到下一次网络回调时判断空闲间隔，可按模型覆盖。完全无响应时最多等待 300 秒。",
       "table_reasoning_tip": "仅适用于支持此参数的 OpenAI 或兼容接口。Claude 和 DeepSeek 请选择模型默认。"
     }
   },
