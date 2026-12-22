@@ -43,14 +43,33 @@ impl Work {
     }
 }
 
-// Core 最多同时执行 16 个请求，且在终态回调返回后才释放名额。预留一位给当前正在退出的请求。
-const SLOTS: usize = 15;
+// Core 在进入终态回调前归还名额，下一批可以直接复用。
+const SLOTS: usize = 16;
+
+enum Reply {
+    Login(String),
+    Translation(engine::Decoder, Option<Packet>),
+}
+
+impl Reply {
+    fn receive(&mut self, data: &str, complete: bool) -> Result<Option<String>, String> {
+        match self {
+            Self::Login(body) => {
+                body.push_str(data);
+                Ok(complete.then(|| std::mem::take(body)))
+            }
+            Self::Translation(decoder, _) => {
+                decoder.push(data)?;
+                complete.then(|| decoder.finish()).transpose()
+            }
+        }
+    }
+}
 
 struct Part {
     id: String,
     order: usize,
-    packet: Option<Packet>,
-    decoder: engine::Decoder,
+    reply: Reply,
     last_chunk: u64,
 }
 
@@ -116,6 +135,7 @@ impl App {
                 detached,
                 payload: Payload::Passage { edition: Box::new(e), to },
             },
+            None,
         );
     }
 
@@ -142,6 +162,7 @@ impl App {
                 detached: false,
                 payload: Payload::One { request, to },
             },
+            None,
         );
         Ok(())
     }
@@ -157,13 +178,19 @@ impl App {
         self.pending.values().map(|p| p.parts.len()).sum()
     }
 
-    fn schedule(&mut self, c: &Context, mut work: Work) {
+    fn schedule(&mut self, c: &Context, mut work: Work, fresh_jwt: Option<&str>) {
         if !self.live(&work) {
             return;
         }
         let free = SLOTS.saturating_sub(self.running());
         if free == 0 {
-            self.queue.push_back(work);
+            // 只有当前查询中尚未起步的工作需要排队。后台任务不能借用别的查询续发。
+            if !work.detached && self.pending.values().any(|p| !p.work.detached) {
+                self.queue.push_back(work);
+            } else {
+                let busy = tr(self.settings.zh, "请求已满，请稍后重试。", "All requests busy. Try again later.");
+                self.deliver(c, work, Err(busy.into()), "");
+            }
             return;
         }
         // 多源并列时平分名额，避免先启动的来源占满，后面的来源一段都发不出。
@@ -184,7 +211,7 @@ impl App {
             let mut requests = Vec::new();
             match &work.payload {
                 Payload::Passage { edition, .. } => {
-                    // 单源 Index 截图可先提交两组独立请求；收起后已经提交的组仍能完成。
+                    // 单源 Index 截图每轮最多两组；等本轮全部校验成功才继续。
                     // 自配付费模型保持串行，避免首组失败后仍发出更多计费请求。
                     let limit = if p.index() && work.detached && edition.from_ocr {
                         2
@@ -194,19 +221,24 @@ impl App {
                         share
                     };
                     let packets = pipeline::next(edition, p, zh, limit.clamp(1, free))?;
-                    let jwt = if p.provider == "caiyun" && !packets.is_empty() {
-                        self.caiyun_token(c, idle)?
-                    } else {
-                        String::new()
-                    };
+                    // 有效期未知的令牌只用在刚登录成功的这一轮，不能反复触发登录。
+                    let mut jwt = "";
+                    if p.provider == "caiyun" && !packets.is_empty() {
+                        let cached = self.caiyun.as_ref().filter(|(_, expires)| *expires > now() + 30_000);
+                        let Some(token) = fresh_jwt.or_else(|| cached.map(|(token, _)| token.as_str())) else {
+                            requests.push((engine::caiyun_login(idle), Reply::Login(String::new())));
+                            return Ok((requests, idle as u64));
+                        };
+                        jwt = token;
+                    }
                     for packet in packets {
-                        let (option, decoder) = engine::build(p, &settings, &packet.request, &jwt)?;
-                        requests.push((option, decoder, Some(packet)));
+                        let (option, decoder) = engine::build(p, &settings, &packet.request, jwt)?;
+                        requests.push((option, Reply::Translation(decoder, Some(packet))));
                     }
                 }
                 Payload::One { request, .. } => {
                     let (option, decoder) = engine::build(p, &settings, request, "")?;
-                    requests.push((option, decoder, None));
+                    requests.push((option, Reply::Translation(decoder, None)));
                 }
             }
             Ok((requests, idle as u64))
@@ -230,9 +262,9 @@ impl App {
         let mut active = Pending { work, parts: Vec::new(), first_failure: None, last_paint: 0, idle };
         // 闹钟不可用时退回宿主总时限，避免完全无响应时等满五分钟。
         let timed = self.ensure_idle_alarm(now().saturating_add(idle));
-        for (n, (mut option, decoder, packet)) in requests.into_iter().enumerate() {
+        for (n, (mut option, reply)) in requests.into_iter().enumerate() {
             if !timed {
-                option = option.timeout_ms(idle.min(300_000) as i32);
+                option.timeout_ms = option.timeout_ms.min(idle as i32);
             }
             let id = format!("{key}-{n}");
             let started = WoxApi.start_http_request(
@@ -245,7 +277,7 @@ impl App {
                     HttpFetchErrorCode::PermissionDenied => {
                         tr(zh, "未获联网许可，请从发送范围重新授权。", "Network access denied. Reopen sharing.")
                     }
-                    HttpFetchErrorCode::InvalidOption if packet.is_some() => tr(
+                    HttpFetchErrorCode::InvalidOption if matches!(reply, Reply::Translation(_, Some(_))) => tr(
                         zh,
                         "宿主未接续下一组，选择继续翻译剩余段落。",
                         "Host could not start the next group. Resume the remainder.",
@@ -267,32 +299,12 @@ impl App {
                 }
                 break;
             }
-            active.parts.push(Part { id, order: n, packet, decoder, last_chunk: now() });
+            active.parts.push(Part { id, order: n, reply, last_chunk: now() });
             if let Some(batch) = self.batch.as_mut().filter(|b| active.work.belongs_to(&b.doc.id)) {
                 batch.requests += 1;
             }
         }
         self.pending.insert(key, active);
-    }
-
-    // 宿主不接受在网络回调里启动异步请求，登录若走异步便无法接着翻译，只能同步取得。
-    fn caiyun_token(&mut self, c: &Context, idle: i32) -> Result<String, String> {
-        // 留出半分钟，避免令牌在各段返回之前到期。
-        if let Some((jwt, _)) = self.caiyun.as_ref().filter(|(_, expires)| *expires > now() + 30_000) {
-            return Ok(jwt.clone());
-        }
-        let zh = self.settings.zh;
-        let reply = WoxApi.http_fetch(c, engine::caiyun_login(idle));
-        if reply.err_code == HttpFetchErrorCode::Timeout {
-            return Err(pipeline::describe_failure("timeout", zh));
-        }
-        if !reply.success || !(200..300).contains(&reply.status_code) {
-            return Err(pipeline::describe_failure(&format!("HTTP {}", reply.status_code), zh));
-        }
-        let (jwt, expires) = engine::caiyun_token(&reply.body)
-            .ok_or_else(|| tr(zh, "彩云未返回登录令牌。", "Caiyun returned no sign-in token.").to_owned())?;
-        self.caiyun = Some((jwt.clone(), expires));
-        Ok(jwt)
     }
 
     fn receive(&mut self, c: &Context, event: HttpRequestEvent) -> bool {
@@ -301,7 +313,8 @@ impl App {
             return false;
         };
         if !self.live(&active.work) {
-            self.advance_queue(c);
+            active.cancel(c);
+            self.advance_queue(c, false);
             return false;
         }
         let Some(at) = active.parts.iter().position(|p| p.id == event.id) else {
@@ -333,10 +346,10 @@ impl App {
             if !event.data.is_empty() || event.event_type == HttpRequestEventType::Headers {
                 part.last_chunk = now;
             }
-            match part.decoder.push(&event.data) {
+            match part.reply.receive(&event.data, terminal) {
                 Err(reason) => Err(reason),
-                Ok(()) if terminal => part.decoder.finish(),
-                Ok(()) => {
+                Ok(Some(text)) => Ok(text),
+                Ok(None) => {
                     if now.saturating_sub(active.last_paint) >= 120 && !event.data.is_empty() {
                         active.last_paint = now;
                         self.progress(&active);
@@ -351,8 +364,9 @@ impl App {
             self.caiyun = None;
         }
         let part = active.parts.remove(at);
+        let query_slot = !active.work.detached && terminal && event.event_type != HttpRequestEventType::Canceled;
         self.settle(c, key, active, part, result);
-        self.advance_queue(c);
+        self.advance_queue(c, query_slot);
         terminal
     }
 
@@ -364,8 +378,27 @@ impl App {
         part: Part,
         result: Result<String, String>,
     ) {
-        let (Some(packet), Payload::Passage { edition, .. }) = (part.packet, &mut active.work.payload) else {
-            self.deliver(c, active.work, result, &part.decoder.partial());
+        let (decoder, packet) = match part.reply {
+            Reply::Login(_) => {
+                // 登录响应不进入译文、草稿和历史。重新调度时仍要核对来源和文字授权。
+                let token = result.and_then(|body| {
+                    engine::caiyun_token(&body).ok_or_else(|| {
+                        tr(self.settings.zh, "彩云未返回登录令牌。", "Caiyun returned no sign-in token.").into()
+                    })
+                });
+                match token {
+                    Ok((jwt, expires)) => {
+                        self.caiyun = Some((jwt.clone(), expires));
+                        self.schedule(c, active.work, Some(&jwt));
+                    }
+                    Err(reason) => self.deliver(c, active.work, Err(reason), ""),
+                }
+                return;
+            }
+            Reply::Translation(decoder, packet) => (decoder, packet),
+        };
+        let (Some(packet), Payload::Passage { edition, .. }) = (packet, &mut active.work.payload) else {
+            self.deliver(c, active.work, result, &decoder.partial());
             return;
         };
         // 先按原段 rev 校验并立即落位，不等左边的缺段。失败只阻止下一轮，
@@ -374,7 +407,7 @@ impl App {
         let outcome = match result {
             Ok(text) => packet.apply(edition, &text, self.settings.zh),
             Err(reason) => {
-                let draft = part.decoder.partial();
+                let draft = decoder.partial();
                 if !draft.is_empty() && packet.preview(edition, &draft).is_some() {
                     fragment = draft;
                 }
@@ -401,18 +434,29 @@ impl App {
             self.deliver(c, active.work, Err(reason), &fragment);
         } else if edition.units.iter().any(|u| u.pending) {
             self.checked_progress(&active.work);
-            self.queue.push_back(active.work);
+            // 续发权只在本次 HTTP 回调里有效。直接沿用原任务，不能转交定时器或刷新查询。
+            self.schedule(c, active.work, None);
         } else {
             self.deliver(c, active.work, Ok(String::new()), "");
         }
     }
 
-    pub(super) fn fill_slots(&mut self, c: &Context) {
-        while self.running() < SLOTS {
-            let Some(work) = self.queue.pop_front() else {
-                break;
-            };
-            self.schedule(c, work);
+    fn advance_queue(&mut self, c: &Context, query_slot: bool) {
+        if self.queue.is_empty() {
+            return;
+        }
+        // unbind 会清空前台队列。只在同一查询归还名额时启动排队的首批请求。
+        if query_slot && c.session_id == self.ctx.session_id && c.query_id == self.ctx.query_id {
+            while self.running() < SLOTS {
+                let Some(work) = self.queue.pop_front() else { break };
+                self.schedule(c, work, None);
+            }
+        } else if !self.pending.values().any(|p| !p.work.detached) {
+            // 最后一个可续发的请求被取消或超时，不能让尚未启动的来源一直显示翻译中。
+            let reason = tr(self.settings.zh, "请求未启动，请重试。", "Request not started. Retry.");
+            for work in std::mem::take(&mut self.queue) {
+                self.deliver(c, work, Err(reason.into()), "");
+            }
         }
     }
 
@@ -447,35 +491,15 @@ impl App {
             let reason = pipeline::describe_failure("timeout", self.settings.zh);
             self.settle(c, key, active, part, Err(reason));
         }
-        self.advance_queue(c);
-    }
-
-    pub(super) fn queue_anchor(&self) -> Option<&str> {
-        self.queue.iter().find_map(|work| {
-            if work.detached {
-                self.batch.as_ref().filter(|b| work.belongs_to(&b.doc.id))?.rows.first().map(String::as_str)
-            } else {
-                self.live(work).then_some(work.row.as_str())
-            }
-        })
-    }
-
-    pub(super) fn finish_queue(&mut self, c: &Context) {
-        let reason = tr(
-            self.settings.zh,
-            "已保留进度，请在结果页继续翻译。",
-            "Progress saved. Resume in the result.",
-        );
-        for work in std::mem::take(&mut self.queue) {
-            self.deliver(c, work, Err(reason.into()), "");
-        }
+        self.advance_queue(c, false);
     }
 
     fn progress(&mut self, p: &Pending) {
         let Some(part) = p.parts.first() else {
             return;
         };
-        let draft = part.decoder.partial();
+        let Reply::Translation(decoder, packet) = &part.reply else { return };
+        let draft = decoder.partial();
         if draft.trim().is_empty() || draft.contains("[[LX") {
             return;
         }
@@ -483,7 +507,7 @@ impl App {
             Payload::Passage { edition, .. }
                 if !edition.from_ocr && !pipeline::waiting_on_qualifier(&edition.units) =>
             {
-                part.packet.as_ref().and_then(|packet| packet.preview(edition, &draft))
+                packet.as_ref().and_then(|packet| packet.preview(edition, &draft))
             }
             Payload::One { to: Single::Image(_), .. } => Some(draft),
             _ => None,

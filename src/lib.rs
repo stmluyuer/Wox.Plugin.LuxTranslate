@@ -40,7 +40,7 @@ struct App {
     pending: HashMap<String, Pending>,
     queue: VecDeque<Work>,
     timers: runtime::Timers,
-    layout: (f64, Vec<QueryRefinement>),
+    refinements: Vec<QueryRefinement>,
     // 彩云的 JWT 和到期毫秒时间戳。只在本次运行中复用，不写入设置。
     caiyun: Option<(String, u64)>,
     batch: Option<Batch>,

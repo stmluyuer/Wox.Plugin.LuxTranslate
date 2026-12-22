@@ -39,7 +39,7 @@ impl App {
     fn unbind(&mut self, c: &Context) {
         self.confirmed = None;
         self.epoch = self.epoch.wrapping_add(1);
-        // 先解绑前一页。续译等待期间离开时只保存进度，不能再改写或唤回旧结果页。
+        // 后台截图可以继续发请求，但离开后不能再改写旧结果页。
         if let Some(batch) = &mut self.batch {
             batch.rows.clear();
         }

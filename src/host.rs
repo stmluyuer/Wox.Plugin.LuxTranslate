@@ -11,8 +11,7 @@ pub fn copy(c: &Context, text: &str) {
 }
 
 pub fn manual_copy(platform: &str) -> bool {
-    // Windows 现有宿主在 OpenClipboard 之前比较序号。不能把这个时间窗当成旧版的原子保护。
-    platform.is_empty() || platform.to_ascii_lowercase().starts_with("win")
+    platform.is_empty()
 }
 
 pub fn clipboard_mark(c: &Context, platform: &str) -> Option<String> {

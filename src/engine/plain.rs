@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use url::form_urlencoded;
 use uuid::Uuid;
-use wox_plugin::{HttpFetchOption, StartHttpRequestOption};
+use wox_plugin::StartHttpRequestOption;
 
 pub(super) const MICROSOFT: &str = "https://api.cognitive.microsofttranslator.com/translate";
 pub(super) const YOUDAO: &str = "https://dict.youdao.com/dicttranslate";
@@ -158,13 +158,13 @@ fn caiyun(r: &Request, jwt: &str) -> StartHttpRequestOption {
         .body(body.to_string())
 }
 
-pub fn caiyun_login(idle: i32) -> HttpFetchOption {
-    // 同步请求会占住整个插件，等待上限须远小于翻译请求。
+pub fn caiyun_login(idle: i32) -> StartHttpRequestOption {
     CAIYUN_HEADERS
         .iter()
-        .fold(HttpFetchOption::new(CAIYUN_LOGIN), |option, &(key, value)| option.header(key, value))
+        .fold(StartHttpRequestOption::new(CAIYUN_LOGIN), |option, &(key, value)| option.header(key, value))
         .method("POST")
         .follow_redirects(false)
+        .max_response_bytes(64 * 1024)
         .timeout_ms(idle.min(3_000))
         .body(json!({"browser_id": CAIYUN_BROWSER}).to_string())
 }
@@ -172,7 +172,10 @@ pub fn caiyun_login(idle: i32) -> HttpFetchOption {
 /// 返回 JWT 及其到期的毫秒时间戳。令牌未写明到期时间时记为 0，下次翻译重新登录。
 pub fn caiyun_token(body: &str) -> Option<(String, u64)> {
     let doc: Value = serde_json::from_str(body).ok()?;
-    let jwt = doc["jwt"].as_str()?.to_owned();
+    let jwt = doc["jwt"].as_str()?.trim();
+    if jwt.is_empty() {
+        return None;
+    }
     let expires = jwt
         .split('.')
         .nth(1)
@@ -180,7 +183,7 @@ pub fn caiyun_token(body: &str) -> Option<(String, u64)> {
         .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
         .and_then(|claims| claims["exp"].as_u64())
         .unwrap_or(0);
-    Some((jwt, expires * 1_000))
+    Some((jwt.to_owned(), expires.saturating_mul(1_000)))
 }
 
 pub(super) fn microsoft_text(doc: &Value) -> Option<String> {

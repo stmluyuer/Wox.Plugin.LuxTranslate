@@ -50,15 +50,12 @@ impl App {
         let unchanged = same
             && (q.refinements == self.query.refinements
                 || q.refinements
-                    == self.layout.1.iter()
+                    == self.refinements.iter()
                         .filter(|f| !f.default_value.is_empty())
                         .map(|f| (f.id.clone(), f.default_value.join(",")))
                         .collect());
         if c.is_canceled() {
             return Ok(QueryResponse::default());
-        }
-        if unchanged && self.timers.continuing() {
-            return Ok(self.resume_queue(c, q));
         }
         let stable = unchanged && self.timers.input_ready();
         // 多源确认只供同一份输入使用一次。

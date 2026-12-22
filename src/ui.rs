@@ -235,7 +235,7 @@ impl App {
         result
     }
     pub fn reply(&mut self, rows: Vec<Row>, ratio: f64, refinements: Vec<QueryRefinement>) -> QueryResponse {
-        self.layout = (ratio, refinements.clone());
+        self.refinements.clone_from(&refinements);
         let results = rows.into_iter().map(|r| self.register(r)).collect();
         QueryResponse::from_results(results)
             .with_refinements(refinements)
@@ -251,7 +251,7 @@ impl App {
             *current = row;
             return true;
         }
-        // 网络回调的 Context 不属于原结果；动作与预览必须绑定原 session/query。
+        // 后台截图可能已在 /last 重新展示，动作和预览要绑定当前结果页。
         let r = row.bind(&self.ctx, self.settings.zh);
         let patch = UpdatableResult::new(r.id)
             .with_title(r.title)

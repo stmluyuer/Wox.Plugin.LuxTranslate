@@ -596,7 +596,7 @@ impl App {
             "write" => t("对外表达", "Writing"),
             _ => "",
         };
-        let manual = self.platform.is_empty() || self.platform.to_ascii_lowercase().starts_with("win");
+        let manual = host::manual_copy(&self.platform);
         let copy_mode =
             if manual { t("手动复制", "Manual copy") } else { t("条件复制", "Conditional copy") };
         let copy_help = if manual {

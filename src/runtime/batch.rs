@@ -364,6 +364,7 @@ impl App {
         {
             let zh = saving.zh;
             let mut written = false;
+            let mut review_later = false;
             let note = if first.complete() {
                 let target = first.target();
                 let result = host::guarded_copy(c, b.clipboard.as_deref(), &target);
@@ -381,7 +382,16 @@ impl App {
                         })
                     }
                     CopyIfUnchangedStatus::SkippedChanged => {
-                        tr(zh, "剪贴板有新内容，未覆盖", "Clipboard changed · Not overwritten").into()
+                        // /last 只读最近或历史。历史可能未写入或因大小限制被跳过，不能只看设置。
+                        let last = self.book.recent.first().filter(|_| saving.remember)
+                            .or_else(|| self.book.archive.first());
+                        review_later = b.silent && last.is_some_and(|d| d.id == b.doc.id);
+                        let msg = tr(zh, "剪贴板有新内容，未覆盖", "Clipboard changed · Not overwritten");
+                        if review_later {
+                            format!("{msg} · {}{} /last", tr(zh, "查看译文：", "View: "), self.trigger)
+                        } else {
+                            msg.into()
+                        }
                     }
                     _ => {
                         tr(zh, "未自动写入，请手动复制译文。", "Auto-copy unavailable. Copy manually.").into()
@@ -394,7 +404,7 @@ impl App {
                 if written && !b.silent && updated {
                     WoxApi.hide_app(c);
                 }
-                if !written && b.silent {
+                if !written && b.silent && !review_later {
                     self.book.current = Some(b.doc.clone());
                     WoxApi.show_app(c);
                     self.go(c, &format!("/entry {}", b.doc.id));
