@@ -229,7 +229,6 @@ pub fn quality_notes(source: &str, translation: &str, zh: bool) -> Vec<String> {
     compare(&mut notes, tr(zh, "占位符", "placeholders"), &keys, &placeholder_keys(translation), zh);
     let left = quantities(source);
     let right = quantities(translation);
-    compare(&mut notes, tr(zh, "数字和单位", "numbers and units"), &left, &right, zh);
     if let Some(note) = numeric_risk(&left, &right, zh) {
         notes.push(note);
     }

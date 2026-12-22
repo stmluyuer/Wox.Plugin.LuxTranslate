@@ -4,6 +4,7 @@ use crate::{
     engine, host,
     images::ImageJob,
     pipeline::{self, Packet},
+    text,
     with_app,
 };
 
@@ -79,7 +80,7 @@ pub struct Pending {
     // 只保存已启动且还没结算的请求。成功直接回填译本，失败的段留作显式续译。
     parts: Vec<Part>,
     first_failure: Option<usize>,
-    last_paint: u64,
+    next_paint: u64,
     idle: u64,
 }
 
@@ -259,7 +260,7 @@ impl App {
             *request = Request::default();
         }
         let key = uid();
-        let mut active = Pending { work, parts: Vec::new(), first_failure: None, last_paint: 0, idle };
+        let mut active = Pending { work, parts: Vec::new(), first_failure: None, next_paint: 0, idle };
         // 闹钟不可用时退回宿主总时限，避免完全无响应时等满五分钟。
         let timed = self.ensure_idle_alarm(now().saturating_add(idle));
         for (n, (mut option, reply)) in requests.into_iter().enumerate() {
@@ -350,9 +351,8 @@ impl App {
                 Err(reason) => Err(reason),
                 Ok(Some(text)) => Ok(text),
                 Ok(None) => {
-                    if now.saturating_sub(active.last_paint) >= 120 && !event.data.is_empty() {
-                        active.last_paint = now;
-                        self.progress(&active);
+                    if !event.data.is_empty() && now >= active.next_paint {
+                        self.progress(&mut active, now);
                     }
                     self.pending.insert(key, active);
                     return true;
@@ -494,7 +494,7 @@ impl App {
         self.advance_queue(c, false);
     }
 
-    fn progress(&mut self, p: &Pending) {
+    fn progress(&mut self, p: &mut Pending, now: u64) {
         let Some(part) = p.parts.first() else {
             return;
         };
@@ -512,8 +512,13 @@ impl App {
             Payload::One { to: Single::Image(_), .. } => Some(draft),
             _ => None,
         };
-        if let Some(text) = partial {
-            self.frame(&p.work.row, &text, true);
+        if let Some(draft) = partial {
+            // 9B 正文的首个常规文本块随到随显，长文开头也一样。
+            // 只按实际译文计量，空事件和分隔符不占首字的刷新机会。
+            if p.work.source.provider != "index9" || packet.is_none() || text::len16(&draft) > text::BLOCK_LIMIT {
+                p.next_paint = now.saturating_add(120);
+            }
+            self.frame(&p.work.row, &draft, true);
         }
     }
 
@@ -583,7 +588,12 @@ impl App {
         let Surface::Loading { partial, .. } = &mut row.surface else {
             return;
         };
-        crate::view::excerpt(text).clone_into(partial);
+        let shown = crate::view::excerpt(text);
+        // SSE 事件可能跨包，分隔符也可能还没收全，不重复提交相同草稿。
+        if draft && partial.as_str() == shown {
+            return;
+        }
+        shown.clone_into(partial);
         let zh = self.settings.zh;
         let status = if draft {
             tr(zh, "翻译中 · 草稿", "Translating · draft")
