@@ -42,6 +42,7 @@ pub struct Decoder {
     event_error: bool,
     output: String,
     complete: bool,
+    pub(crate) output_limited: bool,
 }
 
 impl Decoder {
@@ -76,6 +77,7 @@ impl Decoder {
             event_error: false,
             output: String::new(),
             complete: false,
+            output_limited: false,
         }
     }
 
@@ -238,6 +240,7 @@ impl Decoder {
         match reason {
             Some("stop" | "end_turn" | "stop_sequence") => self.complete = true,
             Some("length" | "max_tokens") => {
+                self.output_limited = true;
                 return Err(tr(
                     self.zh,
                     "译文不完整：达到输出长度上限。",
@@ -261,7 +264,8 @@ impl Decoder {
         Ok(())
     }
 
-    fn visible(&self) -> &str {
+    // 仍含段落和格式标记，须经 Packet 还原，不能直接用于界面或中断片段。
+    pub(crate) fn visible(&self) -> &str {
         if !self.protocol.model() {
             return &self.output;
         }

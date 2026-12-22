@@ -130,6 +130,11 @@ pub(super) fn index(r: &Request, zh: bool) -> Result<String, String> {
         rules.push(
             "带编号的段落分隔符如 [[LXB1]] 必须逐个原样保留在对应段落之间，不改编号，不合并，不重复。".into(),
         );
+        if marked_text(text) {
+            rules.push(
+                "段内格式标记如 [[LX1]] 在全文连续编号。每个标记只在原段对应位置原样输出一次，不跨段移动，不重新编号。".into(),
+            );
+        }
     }
     if matches_text!(
         text,
@@ -227,6 +232,12 @@ pub(super) fn index(r: &Request, zh: bool) -> Result<String, String> {
     }
     if !r.terms.is_empty() {
         rules.push(glossary(&r.terms));
+    }
+    if !r.preceding.is_empty() {
+        rules.push(format!(
+            "同一篇的前文摘句仅供辨明指代、专名和语气，不要翻译或复述这些摘句，只输出【源文】的译文。前文：{}",
+            json!(r.preceding)
+        ));
     }
     if writing(r) {
         rules.push(format!("使用自然、可直接发送的措辞{}。保留承诺对象和拒绝力度；严格早于某日的期限不能译成含当天。不得增补承诺。", tone(r)));

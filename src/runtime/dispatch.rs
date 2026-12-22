@@ -20,7 +20,7 @@ pub enum Destination {
 }
 
 enum Payload {
-    Passage { edition: Box<Edition>, to: Destination },
+    Passage { edition: Box<Edition>, to: Destination, prior: std::ops::Range<usize> },
     One { request: Request, to: Single },
 }
 
@@ -97,7 +97,7 @@ impl App {
         let missing: std::collections::HashSet<_> =
             base.units.iter().filter(|u| u.pending).map(|u| u.rev.as_str()).collect();
         self.pending.values().map(|p| &p.work).chain(&self.queue).any(|w| {
-            let Payload::Passage { edition, to } = &w.payload else { return false };
+            let Payload::Passage { edition, to, .. } = &w.payload else { return false };
             let same = match to {
                 Destination::Primary { group, .. } => group == entry,
                 Destination::Revision(job) => job.resumes(entry),
@@ -134,7 +134,7 @@ impl App {
                 doc,
                 source: p.clone(),
                 detached,
-                payload: Payload::Passage { edition: Box::new(e), to },
+                payload: Payload::Passage { edition: Box::new(e), to, prior: 0..0 },
             },
             None,
         );
@@ -211,7 +211,7 @@ impl App {
             let idle = engine::idle_ms(p, &settings)?;
             let mut requests = Vec::new();
             match &work.payload {
-                Payload::Passage { edition, .. } => {
+                Payload::Passage { edition, prior, .. } => {
                     // 单源 Index 截图每轮最多两组；等本轮全部校验成功才继续。
                     // 自配付费模型保持串行，避免首组失败后仍发出更多计费请求。
                     let limit = if p.index() && work.detached && edition.from_ocr {
@@ -221,7 +221,7 @@ impl App {
                     } else {
                         share
                     };
-                    let packets = pipeline::next(edition, p, zh, limit.clamp(1, free))?;
+                    let packets = pipeline::next(edition, p, zh, limit.clamp(1, free), prior)?;
                     // 有效期未知的令牌只用在刚登录成功的这一轮，不能反复触发登录。
                     let mut jwt = "";
                     if p.provider == "caiyun" && !packets.is_empty() {
@@ -397,7 +397,7 @@ impl App {
             }
             Reply::Translation(decoder, packet) => (decoder, packet),
         };
-        let (Some(packet), Payload::Passage { edition, .. }) = (packet, &mut active.work.payload) else {
+        let (Some(packet), Payload::Passage { edition, prior, .. }) = (packet, &mut active.work.payload) else {
             self.deliver(c, active.work, result, &decoder.partial());
             return;
         };
@@ -405,8 +405,14 @@ impl App {
         // 不取消已发出的同批请求，也不把解码器中的片段当成已译内容。
         let mut fragment = String::new();
         let outcome = match result {
-            Ok(text) => packet.apply(edition, &text, self.settings.zh),
+            Ok(text) => packet.apply(edition, &text, self.settings.zh, prior),
             Err(reason) => {
+                // 估算的整篇译文仍可能超出模型输出上限。用户续译时按小块发送，不自动重试。
+                if decoder.output_limited && packet.grouped() && active.work.source.provider == "index9"
+                    && !edition.from_ocr
+                {
+                    edition.separate = true;
+                }
                 let draft = decoder.partial();
                 if !draft.is_empty() && packet.preview(edition, &draft).is_some() {
                     fragment = draft;
@@ -499,20 +505,15 @@ impl App {
             return;
         };
         let Reply::Translation(decoder, packet) = &part.reply else { return };
-        let draft = decoder.partial();
-        if draft.trim().is_empty() || draft.contains("[[LX") {
-            return;
-        }
         let partial = match &p.work.payload {
-            Payload::Passage { edition, .. }
-                if !edition.from_ocr && !pipeline::waiting_on_qualifier(&edition.units) =>
-            {
-                packet.as_ref().and_then(|packet| packet.preview(edition, &draft))
+            Payload::Passage { edition, .. } if !edition.from_ocr => {
+                // 只有 Packet 掌握段落和格式的映射。单段也必须先还原再展示，不能直接输出模型片段。
+                packet.as_ref().and_then(|packet| packet.preview(edition, decoder.visible()))
             }
-            Payload::One { to: Single::Image(_), .. } => Some(draft),
+            Payload::One { to: Single::Image(_), .. } => Some(decoder.partial()),
             _ => None,
         };
-        if let Some(draft) = partial {
+        if let Some(draft) = partial.filter(|text| !text.trim().is_empty()) {
             // 9B 正文的首个常规文本块随到随显，长文开头也一样。
             // 只按实际译文计量，空事件和分隔符不占首字的刷新机会。
             if p.work.source.provider != "index9" || packet.is_none() || text::len16(&draft) > text::BLOCK_LIMIT {
@@ -523,7 +524,7 @@ impl App {
     }
 
     fn checked_progress(&mut self, work: &Work) {
-        let Payload::Passage { edition, to } = &work.payload else {
+        let Payload::Passage { edition, to, .. } = &work.payload else {
             return;
         };
         // 确认完整的一组立即同步到仍存在的内存副本。隐藏限定句是显示约束，
@@ -621,7 +622,7 @@ impl App {
             Payload::One { to: Single::Image(job), .. } => self.image_done(c, id, job, result, fragment),
             Payload::One { to: Single::Lookup(ticket), .. } => self.lookup_done(id, ticket, result),
             Payload::One { to: Single::Study(study), .. } => self.study_done(id, study, result),
-            Payload::Passage { mut edition, to } => {
+            Payload::Passage { mut edition, to, .. } => {
                 if let Err(reason) = result {
                     if pipeline::waiting_on_qualifier(&edition.units) {
                         edition.error = format!(

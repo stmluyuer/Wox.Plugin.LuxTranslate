@@ -1,9 +1,11 @@
 use crate::domain::{tr, uid, Edition, Input, Link, Reading, Request, Settings, Source, Term, Unit, Usage};
 use crate::text::{
-    align_text, byte_at, context_window, continuation, detect_language, item_parts, len16, match_terms,
-    protect, re, split_text, strict_weekday, Protected, BLOCK_LIMIT, MARKER_ERROR,
+    align_text, byte_at, context_window, continuation, detect_language, grouped_parts, item_parts, len16,
+    match_terms, passage_context, protect, protect_at, re, split_text, strict_weekday, Protected, BLOCK_LIMIT,
+    MARKER_ERROR,
 };
 pub use crate::text::{qualifier_end, waiting_on_qualifier};
+use std::ops::Range;
 
 pub fn plan(input: &Input, s: &Settings, p: &Source, terms: &[Term], reading: Option<&Reading>) -> Edition {
     let lang = if s.language.is_empty() { "en" } else { &s.language };
@@ -108,7 +110,7 @@ pub fn prepare(text: &str, at: Option<usize>, batch: bool) -> Vec<Unit> {
         if !head.is_empty() && !tail.is_empty() {
             tail[0].continues = true;
             head.extend(tail);
-            if head.iter().all(|u| u.pending) && group_len(&head, true) == head.len() {
+            if head.iter().all(|u| u.pending) && plan_group(&head, false).0 == head.len() {
                 return head;
             }
         }
@@ -184,30 +186,45 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or("")
 }
 
-fn ordinary(source: &str) -> bool {
-    !source.contains("[[LX") && item_parts(first_line(source)).is_none() && protect(source).text == source
-}
-
-fn group_len(work: &[Unit], batch: bool) -> usize {
-    let first = &work[0];
-    if !batch || !ordinary(&first.source) {
-        return 1;
-    }
-    let mut size = len16(&first.source);
-    let mut count = 1;
-    for unit in work.iter().take(8).skip(1) {
-        size += len16(&unit.source) + 16;
-        if !unit.pending || size > BLOCK_LIMIT || !ordinary(&unit.source) {
+// 覆盖的原文范围包括中间的固定块，真正发给模型的段落不包括它们。
+fn plan_group(work: &[Unit], long_form: bool) -> (usize, Vec<Protected>) {
+    let (budget, separator) = if long_form { (9_600, 32) } else { (BLOCK_LIMIT, 16) };
+    let mut sections = Vec::new();
+    let (mut count, mut size, mut offset) = (1, 0, 0);
+    for (i, unit) in work.iter().enumerate() {
+        if long_form && unit.fixed {
+            continue;
+        }
+        let source = unit.source.as_str();
+        if !unit.pending
+            || (!long_form && sections.len() == 8)
+            || source.contains("[[LX")
+            || item_parts(first_line(source)).is_some()
+        {
             break;
         }
-        count += 1;
+        // 段落标记和行内标记分别编号。按替换后的实际请求估算预算，长链接不占原文长度。
+        let section = protect_at(source, offset);
+        if !long_form && section.text != source {
+            break;
+        }
+        if !sections.is_empty() {
+            size += separator;
+        }
+        size += if long_form { section.text.len() } else { len16(source) };
+        if size > budget {
+            break;
+        }
+        offset = section.next_offset();
+        sections.push(section);
+        count = i + 1;
     }
-    count
+    (count, sections)
 }
 
 #[derive(Clone)]
 enum Body {
-    Group,
+    Group(Vec<Protected>),
     Single { packet: Protected, paired: bool, suffix: Option<String>, description: Option<Protected> },
 }
 
@@ -222,7 +239,13 @@ pub struct Packet {
 
 // 按请求组而不是原文行数计并发；每个组独立保留原段身份和参考范围。
 // 一轮在途请求全部结束后才重新选段。成功段可能在缺口两侧，不能从某个游标重发整个尾部。
-pub fn next(e: &Edition, p: &Source, zh: bool, limit: usize) -> Result<Vec<Packet>, String> {
+pub fn next(
+    e: &Edition,
+    p: &Source,
+    zh: bool,
+    limit: usize,
+    prior: &Range<usize>,
+) -> Result<Vec<Packet>, String> {
     if e.origin != p.origin {
         return Err(tr(zh, "服务地址或配置已变化，请重新选择。", "Provider changed. Choose it again.").into());
     }
@@ -234,12 +257,17 @@ pub fn next(e: &Edition, p: &Source, zh: bool, limit: usize) -> Result<Vec<Packe
         )
         .into());
     }
+    let long_form = p.provider == "index9" && !e.from_ocr;
     let mut packets = Vec::new();
     let mut at = 0;
     while packets.len() < limit {
         let Some(offset) = e.units[at..].iter().position(|u| u.pending) else { break };
         at += offset;
-        let group = packet(e, p, at);
+        let mut group = packet(e, p, at, long_form);
+        // 手动续译、换源和跨过已完成的缺口都不能顺带重发范围外的旧段。
+        if long_form && !e.isolated && !prior.is_empty() && prior.end == at {
+            group.request.preceding = passage_context(&e.units[prior.clone()], &group.request.text);
+        }
         at += group.revs.len();
         packets.push(group);
     }
@@ -249,7 +277,7 @@ pub fn next(e: &Edition, p: &Source, zh: bool, limit: usize) -> Result<Vec<Packe
     Ok(packets)
 }
 
-fn packet(e: &Edition, p: &Source, index: usize) -> Packet {
+fn packet(e: &Edition, p: &Source, index: usize, long_form: bool) -> Packet {
     let work = &e.units[index..];
     let source = work[0].source.as_str();
     let line = first_line(source);
@@ -266,12 +294,18 @@ fn packet(e: &Edition, p: &Source, index: usize) -> Packet {
                 && !next.source.contains(['|', '\t'])
                 && len16(source) + len16(&next.source) <= BLOCK_LIMIT
         });
-    let count = if separate_title { 2 } else { group_len(work, batch && item.is_none()) };
+    let (count, sections) = if separate_title {
+        (2, Vec::new())
+    } else if batch && item.is_none() {
+        plan_group(work, long_form)
+    } else {
+        (1, Vec::new())
+    };
     let group = &work[..count];
     let originals = if separate_title {
         format!("{source}{}{}", work[1].before, work[1].source)
     } else {
-        group.iter().map(|u| u.source.as_str()).collect::<Vec<_>>().join("\n")
+        group.iter().filter(|u| !u.fixed).map(|u| u.source.as_str()).collect::<Vec<_>>().join("\n")
     };
 
     // 只有本篇首个实译组带上屏原文。手工添加的参考不受此限制。
@@ -284,17 +318,20 @@ fn packet(e: &Edition, p: &Source, index: usize) -> Packet {
     } else {
         ""
     };
-    let (text, body, unprotected) = if count > 1 && !separate_title {
+    let (text, body, can_preview) = if sections.len() > 1 {
         let mut text = String::new();
-        for (i, part) in group.iter().enumerate() {
+        for (i, part) in sections.iter().enumerate() {
             if i != 0 {
                 text.push_str(&format!("\n[[LXB{i}]]\n"));
             }
-            text.push_str(&part.source);
+            text.push_str(&part.text);
         }
-        (text, Body::Group, false)
+        (text, Body::Group(sections), long_form)
     } else {
-        let packet = protect(item.map_or(source, |(name, _)| name));
+        let packet = sections
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| protect(item.map_or(source, |(name, _)| name)));
         let explanation = if item.is_some() { originals[line.len()..].trim() } else { "" };
         let description = (!explanation.is_empty()).then(|| protect(explanation));
         let combined =
@@ -313,10 +350,13 @@ fn packet(e: &Edition, p: &Source, index: usize) -> Packet {
         } else {
             packet.text.clone()
         };
-        let unprotected = !paired && packet.text == source && !source.contains("[[LX");
+        let preview = !paired
+            && item.is_none()
+            && !source.contains("[[LX")
+            && (long_form || packet.text == source);
         let body =
             Body::Single { packet, paired, suffix: item.map(|(_, suffix)| suffix.to_owned()), description };
-        (text, body, unprotected)
+        (text, body, preview)
     };
     Packet {
         request: Request {
@@ -333,7 +373,7 @@ fn packet(e: &Edition, p: &Source, index: usize) -> Packet {
         revs: group.iter().map(|u| u.rev.clone()).collect(),
         body,
         omit_reading,
-        show_fragment: unprotected && !waiting_on_qualifier(&e.units),
+        show_fragment: can_preview && !waiting_on_qualifier(&e.units),
     }
 }
 
@@ -378,19 +418,25 @@ impl Packet {
         let first = self.revs.first().filter(|id| !id.is_empty())?;
         let index = e.units.iter().position(|u| u.pending && u.rev == *first)?;
         let units = e.units.get(index..index + self.revs.len())?;
-        units.iter().zip(&self.revs).all(|(u, rev)| u.pending && u.rev == *rev).then_some(index)
+        units.iter().zip(&self.revs).all(|(u, rev)| (u.pending || u.fixed) && u.rev == *rev).then_some(index)
     }
 
     pub fn mark_failed(&self, e: &mut Edition) {
         if let Some(at) = self.locate(e) {
             for unit in &mut e.units[at..at + self.revs.len()] {
-                unit.failed = true;
+                if unit.pending {
+                    unit.failed = true;
+                }
             }
         }
     }
 
+    pub fn grouped(&self) -> bool {
+        matches!(self.body, Body::Group(_))
+    }
+
     pub fn preview(&self, e: &Edition, partial: &str) -> Option<String> {
-        if !self.show_fragment || partial.contains("[[LX") {
+        if !self.show_fragment || partial.trim().is_empty() {
             return None;
         }
         let index = self.locate(e)?;
@@ -399,12 +445,37 @@ impl Packet {
         }
         let mut text: String =
             e.units[..index].iter().flat_map(|u| [u.before.as_str(), u.text.as_str()]).collect();
-        text.push_str(&e.units[index].before);
-        text.push_str(partial);
+        match &self.body {
+            Body::Group(sections) => {
+                let mut parts = grouped_parts(partial, sections, true)?.into_iter();
+                for unit in &e.units[index..index + self.revs.len()] {
+                    // 未看到后一段正文前，不能把其前面的代码块接到仍在生成的句子中间。
+                    if parts.len() == 0 {
+                        break;
+                    }
+                    text.push_str(&unit.before);
+                    if unit.fixed {
+                        text.push_str(&unit.text);
+                    } else {
+                        text.push_str(&parts.next()?);
+                    }
+                }
+            }
+            Body::Single { packet, .. } => {
+                text.push_str(&e.units[index].before);
+                text.push_str(&packet.preview(partial)?);
+            }
+        }
         Some(text.trim_start().to_owned())
     }
 
-    pub fn apply(&self, e: &mut Edition, translation: &str, zh: bool) -> Result<(), String> {
+    pub fn apply(
+        &self,
+        e: &mut Edition,
+        translation: &str,
+        zh: bool,
+        prior: &mut Range<usize>,
+    ) -> Result<(), String> {
         let index = self.locate(e).ok_or_else(|| {
             tr(zh, "待译段落已变化，请重新选择。", "Pending passages changed. Choose them again.").to_owned()
         })?;
@@ -419,6 +490,11 @@ impl Packet {
             e.ambiguous = true;
             e.alternative = variant;
         }
+        // 回填会把原段拆成多句。只从本轮连续完成的原段中取前文，范围按回填后的下标记。
+        if prior.end != index {
+            prior.start = index;
+        }
+        prior.end = index + built.len();
         e.units.splice(index..index + self.revs.len(), built);
         Ok(())
     }
@@ -434,23 +510,19 @@ impl Packet {
         let mut built = Vec::new();
         let add =
             |out: &mut Vec<Unit>, unit: &Unit, text: &str| append(out, unit, text, strict, self.omit_reading);
-        let Body::Single { packet, paired, suffix, description } = &self.body else {
-            let mut remaining = translated;
-            for (i, unit) in work.iter().enumerate() {
-                let section = if i + 1 < work.len() {
-                    let marker = format!("[[LXB{}]]", i + 1);
-                    let (part, rest) = remaining.split_once(&marker).ok_or(MISALIGNED)?;
-                    remaining = rest;
-                    part.trim()
-                } else {
-                    remaining.trim()
-                };
-                if section.is_empty() || section.contains("[[LX") {
-                    return Err(MISALIGNED);
+        let (packet, paired, suffix, description) = match &self.body {
+            Body::Group(sections) => {
+                let mut parts = grouped_parts(translated, sections, false).ok_or(MISALIGNED)?.into_iter();
+                for unit in work {
+                    if unit.fixed {
+                        built.push(unit.clone());
+                    } else {
+                        add(&mut built, unit, &parts.next().ok_or(MISALIGNED)?);
+                    }
                 }
-                add(&mut built, unit, section);
+                return Ok((built, None));
             }
-            return Ok((built, None));
+            Body::Single { packet, paired, suffix, description } => (packet, paired, suffix, description),
         };
 
         let (primary, alternative) = if *paired {

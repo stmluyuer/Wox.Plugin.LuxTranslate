@@ -19,7 +19,7 @@ mod tokens;
 pub use context::*;
 pub use risks::quality_notes;
 pub use tokens::copyable_locations;
-pub(crate) use tokens::{protect, split_text, Protected, BLOCK_LIMIT, MARKER_ERROR};
+pub(crate) use tokens::{grouped_parts, protect, protect_at, split_text, Protected, BLOCK_LIMIT, MARKER_ERROR};
 
 pub fn len16(text: &str) -> usize {
     text.encode_utf16().count()

@@ -1,4 +1,4 @@
-use super::{head, len16, sentence_spans, tail};
+use super::{head, len16, sentence_spans, tail, tokens};
 use crate::domain::{tr, Edition, ReadingLine, Unit};
 use unicode_normalization::UnicodeNormalization;
 
@@ -163,6 +163,54 @@ fn spans(text: &str) -> Vec<(usize, &str)> {
             (!sentence.is_empty()).then_some((at, sentence))
         })
         .collect()
+}
+
+pub(crate) fn passage_context(prior: &[Unit], current: &str) -> Vec<String> {
+    let capitalized = re!(r"\b\p{Lu}[\p{L}\p{M}'’-]+\b");
+    let mut names = std::collections::HashMap::new();
+    for (_, sentence) in spans(current) {
+        for word in capitalized.find_iter(sentence) {
+            // 至少一次出现在句中，避免把两处恰好在句首的普通词当作专名。
+            *names.entry(word.as_str()).or_insert(false) |= word.start() != 0;
+        }
+    }
+
+    let mut references = Vec::new();
+    let mut budget = 600;
+    let mut lookback = 8192;
+    for unit in prior.iter().rev().take(32) {
+        if unit.fixed || unit.pending || unit.failed {
+            break;
+        }
+        let source = unit.source.as_str();
+        let size = len16(source);
+        if size > lookback {
+            break;
+        }
+        lookback -= size;
+        // 先按整段识别保护项，避免分句切开标记后误收其中一部分。
+        if source.contains("[[LX") || tokens::spans(source, false).next().is_some() {
+            continue;
+        }
+        for (_, sentence) in spans(source).into_iter().rev() {
+            let size = len16(sentence);
+            if size > budget || references.iter().any(|s| s == sentence) {
+                continue;
+            }
+            // 最近两句保留衔接；更早的句子只补本组再次出现的名字。
+            if references.len() >= 2 && !capitalized.find_iter(sentence).any(|word| {
+                names.get(word.as_str()).is_some_and(|&inside| inside || word.start() != 0)
+            }) {
+                continue;
+            }
+            references.insert(0, sentence.to_owned());
+            budget -= size;
+            if references.len() == 4 || budget == 0 {
+                return references;
+            }
+        }
+    }
+    references
 }
 
 // 仅比较上屏末尾与本屏开头完整句。返回本屏 UTF-16 书签和前屏裁剪用的字节位置。
