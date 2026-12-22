@@ -54,7 +54,7 @@ struct Part {
     last_chunk: u64,
 }
 
-// 请求 ID 为「任务键-段号」，同一任务的各段共用一份译本。模型和图片始终只有一段。
+// 请求 ID 为「任务键-段号」，同一任务的各段共用一份译本。
 pub struct Pending {
     pub(super) work: Work,
     // 只保存已启动且还没结算的请求。成功直接回填译本，失败的段留作显式续译。
@@ -180,12 +180,22 @@ impl App {
             if !work.image() && !self.book.ok(p) {
                 return Err(tr(zh, "文字授权已撤销", "Text sharing revoked").into());
             }
+            let idle = engine::idle_ms(p, &settings)?;
             let mut requests = Vec::new();
             match &work.payload {
                 Payload::Passage { edition, .. } => {
-                    let packets = pipeline::next(edition, p, zh, share.clamp(1, free))?;
+                    // 单源 Index 截图可先提交两组独立请求；收起后已经提交的组仍能完成。
+                    // 自配付费模型保持串行，避免首组失败后仍发出更多计费请求。
+                    let limit = if p.index() && work.detached && edition.from_ocr {
+                        2
+                    } else if p.model() {
+                        1
+                    } else {
+                        share
+                    };
+                    let packets = pipeline::next(edition, p, zh, limit.clamp(1, free))?;
                     let jwt = if p.provider == "caiyun" && !packets.is_empty() {
-                        self.caiyun_token(c)?
+                        self.caiyun_token(c, idle)?
                     } else {
                         String::new()
                     };
@@ -199,7 +209,7 @@ impl App {
                     requests.push((option, decoder, None));
                 }
             }
-            Ok((requests, engine::idle_ms(p, &settings)? as u64))
+            Ok((requests, idle as u64))
         })();
         let (requests, idle) = match checked {
             Ok(ready) => ready,
@@ -218,7 +228,12 @@ impl App {
         }
         let key = uid();
         let mut active = Pending { work, parts: Vec::new(), first_failure: None, last_paint: 0, idle };
-        for (n, (option, decoder, packet)) in requests.into_iter().enumerate() {
+        // 闹钟不可用时退回宿主总时限，避免完全无响应时等满五分钟。
+        let timed = self.ensure_idle_alarm(now().saturating_add(idle));
+        for (n, (mut option, decoder, packet)) in requests.into_iter().enumerate() {
+            if !timed {
+                option = option.timeout_ms(idle.min(300_000) as i32);
+            }
             let id = format!("{key}-{n}");
             let started = WoxApi.start_http_request(
                 c,
@@ -261,13 +276,13 @@ impl App {
     }
 
     // 宿主不接受在网络回调里启动异步请求，登录若走异步便无法接着翻译，只能同步取得。
-    fn caiyun_token(&mut self, c: &Context) -> Result<String, String> {
+    fn caiyun_token(&mut self, c: &Context, idle: i32) -> Result<String, String> {
         // 留出半分钟，避免令牌在各段返回之前到期。
         if let Some((jwt, _)) = self.caiyun.as_ref().filter(|(_, expires)| *expires > now() + 30_000) {
             return Ok(jwt.clone());
         }
         let zh = self.settings.zh;
-        let reply = WoxApi.http_fetch(c, engine::caiyun_login());
+        let reply = WoxApi.http_fetch(c, engine::caiyun_login(idle));
         if reply.err_code == HttpFetchErrorCode::Timeout {
             return Err(pipeline::describe_failure("timeout", zh));
         }
@@ -286,7 +301,7 @@ impl App {
             return false;
         };
         if !self.live(&active.work) {
-            self.fill_slots(c);
+            self.advance_queue(c);
             return false;
         }
         let Some(at) = active.parts.iter().position(|p| p.id == event.id) else {
@@ -298,12 +313,12 @@ impl App {
         let zh = self.settings.zh;
         let now = now();
         let terminal = event.event_type.is_terminal();
-        // 0.1.9 仅提供总超时。每次收到回调还要按旧配置核对空闲间隔；静默无事件时由总上限收尾。
+        // 定时器与网络回调走同一个 WASM 入口。过期数据先到时也不能让它重置期限。
         let result = if event.event_type == HttpRequestEventType::Canceled {
             Err(tr(zh, "翻译已取消", "Translation cancelled").into())
         } else if event.status_code != 0 && !(200..300).contains(&event.status_code) {
             Err(pipeline::describe_failure(&format!("HTTP {}", event.status_code), zh))
-        } else if now.saturating_sub(part.last_chunk) > active.idle
+        } else if now.saturating_sub(part.last_chunk) >= active.idle
             || event.err_code == HttpFetchErrorCode::Timeout
         {
             Err(pipeline::describe_failure("timeout", zh))
@@ -337,7 +352,7 @@ impl App {
         }
         let part = active.parts.remove(at);
         self.settle(c, key, active, part, result);
-        self.fill_slots(c);
+        self.advance_queue(c);
         terminal
     }
 
@@ -386,18 +401,73 @@ impl App {
             self.deliver(c, active.work, Err(reason), &fragment);
         } else if edition.units.iter().any(|u| u.pending) {
             self.checked_progress(&active.work);
-            self.schedule(c, active.work);
+            self.queue.push_back(active.work);
         } else {
             self.deliver(c, active.work, Ok(String::new()), "");
         }
     }
 
-    fn fill_slots(&mut self, c: &Context) {
+    pub(super) fn fill_slots(&mut self, c: &Context) {
         while self.running() < SLOTS {
             let Some(work) = self.queue.pop_front() else {
                 break;
             };
             self.schedule(c, work);
+        }
+    }
+
+    pub(super) fn next_deadline(&self) -> Option<u64> {
+        self.pending
+            .values()
+            .flat_map(|p| p.parts.iter().map(|part| part.last_chunk.saturating_add(p.idle)))
+            .min()
+    }
+
+    pub(super) fn expire_idle(&mut self, c: &Context) {
+        let at = now();
+        // 先摘掉过期段再结算。宿主随后发来的 Canceled 不能覆盖超时原因或误伤同批成功段。
+        let expired: Vec<_> = self
+            .pending
+            .iter()
+            .flat_map(|(key, p)| {
+                p.parts
+                    .iter()
+                    .filter(move |part| at.saturating_sub(part.last_chunk) >= p.idle)
+                    .map(move |part| (key.clone(), part.id.clone()))
+            })
+            .collect();
+        for (key, id) in expired {
+            let Some(mut active) = self.pending.remove(&key) else { continue };
+            let Some(index) = active.parts.iter().position(|part| part.id == id) else {
+                self.pending.insert(key, active);
+                continue;
+            };
+            let part = active.parts.remove(index);
+            WoxApi.cancel_http_request(c, CancelHttpRequestOption::new(id));
+            let reason = pipeline::describe_failure("timeout", self.settings.zh);
+            self.settle(c, key, active, part, Err(reason));
+        }
+        self.advance_queue(c);
+    }
+
+    pub(super) fn queue_anchor(&self) -> Option<&str> {
+        self.queue.iter().find_map(|work| {
+            if work.detached {
+                self.batch.as_ref().filter(|b| work.belongs_to(&b.doc.id))?.rows.first().map(String::as_str)
+            } else {
+                self.live(work).then_some(work.row.as_str())
+            }
+        })
+    }
+
+    pub(super) fn finish_queue(&mut self, c: &Context) {
+        let reason = tr(
+            self.settings.zh,
+            "已保留进度，请在结果页继续翻译。",
+            "Progress saved. Resume in the result.",
+        );
+        for work in std::mem::take(&mut self.queue) {
+            self.deliver(c, work, Err(reason.into()), "");
         }
     }
 
@@ -498,8 +568,9 @@ impl App {
         };
         let sub = format!("{} · {}", status, row.sub);
         let preview = row.preview(zh);
+        row.title = crate::view::brief(text, 150);
         let patch = UpdatableResult::new(id)
-            .with_title(crate::view::literal(&crate::view::brief(text, 150)))
+            .with_title(crate::view::literal(&row.title))
             .with_subtitle(sub)
             .with_preview(preview);
         if !WoxApi.update_result(&self.ctx, patch) {

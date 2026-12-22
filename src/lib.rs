@@ -23,7 +23,7 @@ use settings::Catalog;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use storage::Notebook;
-use ui::{Row, Surface};
+use ui::Row;
 use wox_plugin::*;
 
 #[derive(Default)]
@@ -39,6 +39,8 @@ struct App {
     rows: HashMap<String, Row>,
     pending: HashMap<String, Pending>,
     queue: VecDeque<Work>,
+    timers: runtime::Timers,
+    layout: (f64, Vec<QueryRefinement>),
     // 彩云的 JWT 和到期毫秒时间戳。只在本次运行中复用，不写入设置。
     caiyun: Option<(String, u64)>,
     batch: Option<Batch>,
@@ -56,7 +58,13 @@ thread_local! {
 }
 
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> R {
-    DESK.with(|cell| f(&mut cell.borrow_mut()))
+    DESK.with(|cell| {
+        let mut app = cell.borrow_mut();
+        let result = f(&mut app);
+        // 请求也能从表单、预览事件和快捷操作启动；统一在回调退出前核对下一次唤醒。
+        app.sync_idle_alarm();
+        result
+    })
 }
 
 #[derive(Default)]
@@ -87,6 +95,11 @@ impl WoxPlugin for LuxTranslate {
         });
         api.on_leave_plugin_query(ctx, |c, _| with_app(|app| app.leave(c)));
         api.on_unload(ctx, |c, _| with_app(|app| app.unload(c)));
+        Ok(())
+    }
+
+    fn on_alarm(&mut self, ctx: &Context, _: &WoxApi, alarm: PluginAlarm) -> PluginResult<()> {
+        with_app(|app| app.alarm(ctx, alarm));
         Ok(())
     }
 

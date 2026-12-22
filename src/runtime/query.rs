@@ -38,16 +38,31 @@ impl App {
         let input = screen.as_ref().map(|s| s.input.clone()).unwrap_or_else(|| commands::parse(&q));
         let pid = screen.as_ref().map(|s| s.pid).unwrap_or(i64::from(q.env.active_window_pid));
 
-        // 多源确认后必须在新的 Query 内一次性挂好全部结果。只允许同一选区和原筛选消费一次确认。
-        let confirmed = self.confirmed.take().filter(|plan| {
-            q.session_id == self.query.session_id
-                && q.trigger_keyword == self.query.trigger_keyword
-                && q.query_type == self.query.query_type
-                && q.search == self.query.search
-                && q.command == self.query.command
-                && q.context_data == self.query.context_data
-                && plan.input == input
-        });
+        let same = q.session_id == self.query.session_id
+            && q.trigger_keyword == self.query.trigger_keyword
+            && q.query_type == self.query.query_type
+            && q.search == self.query.search
+            && q.command == self.query.command
+            && q.context_data == self.query.context_data
+            && q.selection.text == self.query.selection.text
+            && q.selection.file_paths == self.query.selection.file_paths;
+        // Wox 会在首帧后把筛选默认值写回查询。显式清空或换源不等于默认值。
+        let unchanged = same
+            && (q.refinements == self.query.refinements
+                || q.refinements
+                    == self.layout.1.iter()
+                        .filter(|f| !f.default_value.is_empty())
+                        .map(|f| (f.id.clone(), f.default_value.join(",")))
+                        .collect());
+        if c.is_canceled() {
+            return Ok(QueryResponse::default());
+        }
+        if unchanged && self.timers.continuing() {
+            return Ok(self.resume_queue(c, q));
+        }
+        let stable = unchanged && self.timers.input_ready();
+        // 多源确认只供同一份输入使用一次。
+        let confirmed = self.confirmed.take().filter(|plan| same && plan.input == input);
         self.unbind(c);
         self.ctx = Context::new(&q.session_id, &q.id);
         if !q.trigger_keyword.is_empty() && q.trigger_keyword != "*" {
@@ -191,6 +206,17 @@ impl App {
             return Ok(self.reply(Vec::new(), 0.0, filters));
         }
 
+        // 手打 /ocr 后逐字输入仍需防抖；截图交接、选区、明确换源和确认动作直接执行。
+        if !stable
+            && !changed
+            && confirmed.is_none()
+            && (input.origin == "input" || self.typing_ocr)
+            && !silent
+            && !self.query.session_id.starts_with("api-")
+        {
+            return Ok(self.defer_typing(c, filters));
+        }
+
         // 已确认的多源筛选属于刚才那一次输入。RefreshQuery 后不能被当前连读来源接走。
         let plan = match self.plan(input.clone(), pid, changed || confirmed.is_some(), silent) {
             Ok(plan) => plan,
@@ -323,13 +349,7 @@ impl App {
         if read && (sources.len() != 1 || !sources[0].model()) {
             return Err(tr(s.zh, "连读需要单一模型来源", "Reading needs a single model").into());
         }
-        let paused = lane.is_some_and(|r| {
-            now().saturating_sub(r.at) > 300_000
-                || pid <= 0
-                || r.pid <= 0
-                || pid != r.pid
-                || r.origin != sources[0].origin
-        });
+        let paused = lane.is_some_and(|r| r.paused(pid, &sources[0].origin));
         let lane = lane.filter(|_| !paused);
         let terms = if input.mode == "single" { vec![] } else { self.book.terms(lane.is_some()) };
         let mut drafts = Vec::new();

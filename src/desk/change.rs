@@ -8,7 +8,7 @@ pub struct Edit {
     pub from: Option<String>,
     pub to: Option<String>,
     pub references: Option<Vec<String>>,
-    pub resume: bool,
+    pub resume: Option<(Link, i64)>,
     pub strip_extras: bool,
     pub tone: Option<String>,
     pub term: Option<Term>,
@@ -108,6 +108,14 @@ impl App {
         })?;
         engine::validate(&p, &self.settings)?;
         let same = p.origin == scope.origin;
+        if let Some((link, _)) = &edit.resume {
+            let valid = self.book.reading.as_ref().is_some_and(|r| {
+                r.session == link.session && r.origin == p.origin && same
+            });
+            if !valid || link.lines.iter().any(|l| self.book.line_removed(&l.id)) {
+                return Err(tr(zh, "连读已变更，未发送。", "Reading changed. Nothing sent.").into());
+            }
+        }
         if edit.retry && edit.provider.is_none() && !same {
             return Err(tr(
                 zh,
@@ -193,11 +201,15 @@ impl App {
             } else {
                 scope.task.clone()
             },
-            paused: base.paused && !edit.resume,
-            continuous: edit.resume || base.continuous,
+            paused: base.paused && edit.resume.is_none(),
+            continuous: edit.resume.is_some() || base.continuous,
             terms: if p.model() { text::match_terms(&raw, &terms) } else { Vec::new() },
             references,
-            link: if carry { basis.link } else { None },
+            link: if carry {
+                basis.link
+            } else {
+                edit.resume.as_ref().map(|(link, _)| link).filter(|link| !link.lines.is_empty()).cloned()
+            },
             units,
             range: f.section,
             context_kind: if edit.references.is_some() || !detail.is_empty() {
@@ -498,7 +510,7 @@ impl App {
             basis.applied_section = None;
             proposal = basis;
         }
-        if !edit.resume
+        if edit.resume.is_none()
             && !edit.use_new_scope
             && edit.references.is_none()
             && edit.term.is_none()
@@ -521,8 +533,8 @@ impl App {
         }
         let index = revisions::add_version(&mut d, proposal, Some(version));
         if session.is_some() && self.book.reading.as_ref().map(|r| &r.session) == session.as_ref() {
-            if edit.resume && same {
-                self.book.append(&d, &d.editions[index]);
+            if let Some((_, pid)) = edit.resume.filter(|_| same) {
+                self.book.append_from(&d.id, &d.editions[index], pid);
             }
             if edit.use_new_scope {
                 if let Some(lane) = self.book.reading.as_mut() {

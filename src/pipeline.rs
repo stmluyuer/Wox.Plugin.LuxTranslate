@@ -220,7 +220,7 @@ pub struct Packet {
     show_fragment: bool,
 }
 
-// 模型可能带参考、合并多段，一次只取首组。普通翻译源各段独立，最多取 limit 段并发。
+// 按请求组而不是原文行数计并发；每个组独立保留原段身份和参考范围。
 // 一轮在途请求全部结束后才重新选段。成功段可能在缺口两侧，不能从某个游标重发整个尾部。
 pub fn next(e: &Edition, p: &Source, zh: bool, limit: usize) -> Result<Vec<Packet>, String> {
     if e.origin != p.origin {
@@ -236,7 +236,6 @@ pub fn next(e: &Edition, p: &Source, zh: bool, limit: usize) -> Result<Vec<Packe
     }
     let mut packets = Vec::new();
     let mut at = 0;
-    let limit = if p.model() { 1 } else { limit };
     while packets.len() < limit {
         let Some(offset) = e.units[at..].iter().position(|u| u.pending) else { break };
         at += offset;

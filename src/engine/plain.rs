@@ -158,14 +158,14 @@ fn caiyun(r: &Request, jwt: &str) -> StartHttpRequestOption {
         .body(body.to_string())
 }
 
-pub fn caiyun_login() -> HttpFetchOption {
+pub fn caiyun_login(idle: i32) -> HttpFetchOption {
     // 同步请求会占住整个插件，等待上限须远小于翻译请求。
     CAIYUN_HEADERS
         .iter()
         .fold(HttpFetchOption::new(CAIYUN_LOGIN), |option, &(key, value)| option.header(key, value))
         .method("POST")
         .follow_redirects(false)
-        .timeout_ms(3_000)
+        .timeout_ms(idle.min(3_000))
         .body(json!({"browser_id": CAIYUN_BROWSER}).to_string())
 }
 

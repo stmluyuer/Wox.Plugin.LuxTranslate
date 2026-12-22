@@ -16,9 +16,8 @@
       "api.interpreter.caiyunai.com"
     ],
     "AllowCustomNetwork": true,
-    "Capabilities": ["clipboard_write", "query_env", "audio"]
+    "Capabilities": ["clipboard_write", "query_env", "audio", "alarm"]
   },
-  "TriggerDebounceMs": { "tr": 270 },
   "Website": "https://github.com/stmluyuer/Wox.Plugin.LuxTranslate",
   "I18n": {
     "en_US": {
@@ -96,7 +95,7 @@
       "settings_pair_auto": "Auto (English for Chinese UI, otherwise Chinese)",
       "settings_remember_on": "Keep the last two in memory",
       "settings_remember_off": "Current task only",
-      "settings_timeout_tip": "Enter a positive integer up to 2147483647. Blank uses 10000 ms. The idle gap is checked on the next network event. Models may override it. With no response, Wox may wait up to 300 s.",
+      "settings_timeout_tip": "Idle timeout in ms (1–2147483647, blank: 10000). Each response chunk resets it. Models can override it. Wox also limits each request to 300 s.",
       "table_reasoning_tip": "For OpenAI and compatible endpoints that support this parameter. Use Model default for Claude and DeepSeek."
     },
     "zh_CN": {
@@ -174,7 +173,7 @@
       "settings_pair_auto": "自动（中文界面用英文，其他用中文）",
       "settings_remember_on": "在内存中保留最近两条",
       "settings_remember_off": "仅保留当前任务",
-      "settings_timeout_tip": "请输入不超过 2147483647 的正整数，留空默认 10000 毫秒。收到下一次网络回调时判断空闲间隔，可按模型覆盖。完全无响应时最多等待 300 秒。",
+      "settings_timeout_tip": "连续无响应时取消，留空为 10000 毫秒。每次收到数据重新计时，可按模型覆盖。输入 1–2147483647，Wox 单次请求总上限仍为 300 秒。",
       "table_reasoning_tip": "仅适用于支持此参数的 OpenAI 或兼容接口。Claude 和 DeepSeek 请选择模型默认。"
     }
   },

@@ -167,6 +167,17 @@ pub struct Reading {
     pub terms: Vec<Term>,
 }
 
+impl Reading {
+    pub fn paused(&self, pid: i64, origin: &str) -> bool {
+        // 只有完全空白的新段可以由首条有效输入认领。历史缺 PID 不是任意应用的通行证。
+        let unbound = self.pid <= 0 && self.lines.is_empty() && self.terms.is_empty();
+        pid <= 0
+            || (!unbound && pid != self.pid)
+            || self.origin != origin
+            || now().saturating_sub(self.at) > 300_000
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Usage {

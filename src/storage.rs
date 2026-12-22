@@ -237,24 +237,31 @@ impl Notebook {
     }
 
     pub fn append(&mut self, d: &Entry, e: &Edition) {
-        let Some(r) = &mut self.reading else { return self.start(d, e) };
-        if self.removed_lines.contains(&d.id) {
+        if self.reading.is_none() {
+            return self.start(d, e);
+        }
+        self.append_from(&d.id, e, d.source_pid);
+    }
+
+    pub fn append_from(&mut self, id: &str, e: &Edition, pid: i64) {
+        let Some(r) = &mut self.reading else { return };
+        if self.removed_lines.contains(id) {
             return;
         }
-        r.pid = d.source_pid;
+        r.pid = pid;
         r.at = now();
-        r.lines.retain(|l| l.id != d.id);
-        r.lines.push(ReadingLine { id: d.id.clone(), text: e.source(), removed: false });
+        r.lines.retain(|l| l.id != id);
+        r.lines.push(ReadingLine { id: id.into(), text: e.source(), removed: false });
         let excess = r.lines.len().saturating_sub(r.limit);
         r.lines.drain(..excess);
     }
 
     pub fn reset_reading(&mut self) {
         if let Some(lane) = &mut self.reading {
+            // 换会话使旧引用及在途任务失效，保留原应用绑定，避免临时词跟到别的应用。
             lane.session = uid();
             lane.lines.clear();
             lane.at = now();
-            lane.pid = 0;
             self.removed_lines.clear();
         }
     }

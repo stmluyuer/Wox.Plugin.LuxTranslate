@@ -1,6 +1,7 @@
 mod batch;
 mod dispatch;
 mod query;
+mod timers;
 
 use crate::{domain::*, ui::*, App};
 use wox_plugin::*;
@@ -8,6 +9,7 @@ use wox_plugin::*;
 pub use batch::Batch;
 pub use dispatch::{Destination, Pending, Single, Work};
 pub use query::Capture;
+pub use timers::Timers;
 
 #[derive(Clone)]
 pub(crate) struct Plan {
@@ -37,13 +39,16 @@ impl App {
     fn unbind(&mut self, c: &Context) {
         self.confirmed = None;
         self.epoch = self.epoch.wrapping_add(1);
+        // 先解绑前一页。续译等待期间离开时只保存进度，不能再改写或唤回旧结果页。
+        if let Some(batch) = &mut self.batch {
+            batch.rows.clear();
+        }
+        self.stop_page_timers(c);
         self.rows.clear();
         let shot = self.shot_id();
         self.discard_work(c, |work| work.detached && shot.as_deref().is_some_and(|id| work.belongs_to(id)));
         if let Some(batch) = self.batch.as_mut() {
-            if batch.shot {
-                batch.rows.clear();
-            } else {
+            if !batch.shot {
                 batch.doc.running_sources = 0;
                 self.book.update(&batch.doc);
                 self.batch = None;
@@ -82,6 +87,7 @@ impl App {
 
     pub fn unload(&mut self, c: &Context) {
         self.cancel_all(c);
+        self.stop_page_timers(c);
         self.stop_voice(c);
         self.book.cancel_capture();
         self.rows.clear();

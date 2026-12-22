@@ -196,9 +196,19 @@ impl App {
         } else {
             format!("Reference for “{short}” · clear to remove")
         };
+        // 历史不落盘 PID。显式开启或接回时才用唤起 Wox 前的快照，不在重译回调里重新取值。
+        let reading_pid = if d.source_pid > 0 {
+            d.source_pid
+        } else if self.query.context_data.contains_key("luxCapture") {
+            0
+        } else {
+            i64::from(self.query.env.active_window_pid)
+        };
         if e.paused && section.is_none() {
             if let Some(lane) = self.book.reading.as_ref().filter(|r| r.origin == e.origin) {
-                let references = text::context_window(&lane.lines, raw).references.join("\n");
+                let window = text::context_window(&lane.lines, raw);
+                let references = window.references.join("\n");
+                let session = lane.session.clone();
                 let focus = f.clone();
                 let owner = lane.owner.clone();
                 let source = lane.from.clone();
@@ -220,16 +230,23 @@ impl App {
                         ),
                     ],
                     move |app, c, id, v| {
+                        // 未改动的前文仍属于原会话，不能让表单把它变成永久手填参考。
+                        let input = value(v, "lines");
+                        let (references, lines) = if input.trim() == references.trim() {
+                            (window.references.clone(), window.used.clone())
+                        } else {
+                            (refs(input), Vec::new())
+                        };
                         app.revise(
                             c,
                             id,
                             &focus,
                             Edit {
-                                resume: true,
+                                resume: Some((Link { session: session.clone(), lines }, reading_pid)),
                                 provider: Some(owner.clone()),
                                 from: Some(source.clone()),
                                 to: Some(target.clone()),
-                                references: Some(refs(value(v, "lines"))),
+                                references: Some(references),
                                 ..Edit::default()
                             },
                         )
@@ -512,15 +529,24 @@ impl App {
                         chosen.to = lang.into();
                         app.book.start(&d, &chosen);
                         if let Some(lane) = app.book.reading.as_mut() {
+                            lane.pid = reading_pid;
                             lane.limit = if value(v, "scope") == "1" { 1 } else { 2 };
                         }
                         host::notice(
                             c,
-                            tr(
-                                zh,
-                                "已开启连读 · /read 管理，/once 仅发正文",
-                                "Reading on · /read manages, /once sends text alone",
-                            ),
+                            if reading_pid > 0 {
+                                tr(
+                                    zh,
+                                    "已开启连读 · /read 管理，/once 仅发正文",
+                                    "Reading on · /read manages, /once sends text alone",
+                                )
+                            } else {
+                                tr(
+                                    zh,
+                                    "来源应用不明 · 下一条请在操作中选择「接回上段」",
+                                    "Unknown app · Choose Resume reading on the next translation",
+                                )
+                            },
                         );
                         Ok(())
                     },

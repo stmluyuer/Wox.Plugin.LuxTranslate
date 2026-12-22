@@ -99,7 +99,7 @@ pub enum Surface {
 pub struct Row {
     pub id: String,
     pub doc: String,
-    bound: bool,
+    pub(crate) bound: bool,
     pub title: String,
     pub sub: String,
     pub score: i64,
@@ -235,6 +235,7 @@ impl App {
         result
     }
     pub fn reply(&mut self, rows: Vec<Row>, ratio: f64, refinements: Vec<QueryRefinement>) -> QueryResponse {
+        self.layout = (ratio, refinements.clone());
         let results = rows.into_iter().map(|r| self.register(r)).collect();
         QueryResponse::from_results(results)
             .with_refinements(refinements)
