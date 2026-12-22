@@ -1,5 +1,5 @@
 use crate::desk::{Edit, Focus};
-use crate::domain::{tr, Term};
+use crate::domain::{tr, Source, Term};
 use crate::storage::Notebook;
 use crate::text::match_terms;
 use crate::ui::{choice, field, value, Action, Outcome, Row, Values};
@@ -100,8 +100,8 @@ fn refresh(c: &Context) {
 fn sharing(zh: bool) -> &'static str {
     tr(
         zh,
-        "只向支持词表的模型发送命中的词条和条件，不发送整本。/once 可仅翻正文。",
-        "Only matching terms and conditions go to supported models. Use /once for text alone.",
+        "只向支持词表的模型发送命中的词条和条件。微软只翻正文，用 /9 /book 可指定 9B 带词表翻译。",
+        "Only matching terms and conditions go to supported models. Microsoft translates text only. Use /9 /book for 9B with the glossary.",
     )
 }
 
@@ -344,14 +344,24 @@ impl App {
         rows
     }
 
-    pub fn term_actions(&self, focus: &Focus, source: &str, target: &str) -> Vec<Action> {
+    pub fn term_actions(
+        &self,
+        focus: &Focus,
+        source: &str,
+        target: &str,
+        alternate: Option<&Source>,
+    ) -> Vec<Action> {
         let zh = self.settings.zh;
         let names = works(&self.book);
         let session = self.book.reading.as_ref().map(|r| r.session.clone());
-        let mut scopes = vec![(
-            "once".into(),
-            tr(zh, "只改本次 · 发送选段和词条重译", "Once · send selection and term to retranslate").into(),
-        )];
+        let mut once =
+            tr(zh, "只改本次 · 发送选段和词条重译", "Once · send selection and term to retranslate").to_owned();
+        if let Some(p) = alternate {
+            once.push_str(" · ");
+            once.push_str(&p.name);
+        }
+        let provider = alternate.map(|p| p.id.clone());
+        let mut scopes = vec![("once".into(), once)];
         if session.is_some() {
             scopes.push((
                 "reading".into(),
@@ -417,7 +427,12 @@ impl App {
                             )
                             .into());
                         }
-                        app.revise(c, id, &focus, Edit { term: Some(term), ..Edit::default() })
+                        app.revise(
+                            c,
+                            id,
+                            &focus,
+                            Edit { provider: provider.clone(), term: Some(term), ..Edit::default() },
+                        )
                     }
                     "reading" => {
                         let Some(reading) =

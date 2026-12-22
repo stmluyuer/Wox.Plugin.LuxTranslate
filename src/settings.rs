@@ -6,6 +6,7 @@ use uuid::Uuid;
 use wox_plugin::{Context, SetSettingOption, WoxApi};
 
 const DEFAULT_SOURCE: &str = "lux3_default_provider";
+const DEFAULT_PROVIDER_ID: &str = "microsoft";
 const SELECTED: &str = "lux3_visible_providers";
 const MODELS: &str = "lux3_llm_provider_table";
 const SECTION: &str = "lux3_settings_section";
@@ -29,7 +30,7 @@ const KEYS: &[&str] = &[
     "lux3_ocr_display",
     "lux3_remember_recent",
 ];
-const BUILTINS: &[&str] = &["index9", "index35", "microsoft", "youdao", "caiyun", "deepl"];
+const BUILTINS: &[&str] = &[DEFAULT_PROVIDER_ID, "index9", "index35", "youdao", "caiyun", "deepl"];
 const CUSTOM: &[&str] = &["openai", "claude", "deepseek", "llm_custom"];
 
 // SDK 的 get_setting 在宿主报错时也返回空串，无法区分“未设置”和“读失败”。
@@ -213,7 +214,7 @@ impl Catalog {
             zh,
             language: if lang == "auto" { "en" } else { lang }.to_owned(),
             default_id: if values[DEFAULT_SOURCE].is_empty() {
-                "index9".into()
+                DEFAULT_PROVIDER_ID.into()
             } else {
                 values[DEFAULT_SOURCE].clone()
             },
@@ -356,7 +357,7 @@ fn provider_field(key: &str, s: &Settings) -> Value {
     };
     json!({"Type":"select","Value":{
         "Key":key, "Label":if multi { "i18n:settings_visible_providers" } else { "i18n:settings_provider" },
-        "Tooltip":tooltip, "DefaultValue":if multi { "" } else { "index9" },
+        "Tooltip":tooltip, "DefaultValue":if multi { "" } else { DEFAULT_PROVIDER_ID },
         "IsMulti":multi, "Options":options,
     }})
 }

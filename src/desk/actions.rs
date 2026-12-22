@@ -479,16 +479,22 @@ impl App {
                 }));
             }
             out.extend(self.study_actions(f, raw));
-            out.extend(self.term_actions(f, raw, target));
+            let context_model = self.settings.source(&primary).filter(|p| {
+                p.origin == scope.origin || scope.owner == "microsoft"
+            });
+            out.extend(self.term_actions(f, raw, target, context_model.filter(|p| p.origin != scope.origin)));
             out.push(Action::go(t("管理作品词表", "Manage glossary"), "/terms"));
-            if let Some(p) = self
-                .settings
-                .source(&scope.owner)
-                .filter(|p| section.is_none() && p.model() && p.origin == scope.origin)
-            {
+            if let Some(p) = context_model.filter(|_| section.is_none()) {
                 let focus = f.clone();
+                let owner = p.id.clone();
+                let origin = p.origin.clone();
+                let label = p.name.clone();
                 out.push(Action::form(
-                    t("从这里连读", "Start continuous reading"),
+                    if p.origin == scope.origin {
+                        t("从这里连读", "Start continuous reading")
+                    } else {
+                        t("从这里连读 · 哔哩哔哩 9B", "Start continuous reading · Bilibili 9B")
+                    },
                     vec![
                         choice(
                             "scope",
@@ -525,10 +531,14 @@ impl App {
                             return Err(tr(zh, "请选择语言", "Select language").into());
                         }
                         let (doc, e) = app.focused(&focus)?;
-                        let (d, mut chosen) = (doc.clone(), e.clone());
-                        chosen.to = lang.into();
+                        let (d, chosen) = (doc.clone(), e.clone());
                         app.book.start(&d, &chosen);
                         if let Some(lane) = app.book.reading.as_mut() {
+                            // 微软译文只提供首条原文；后续请求及授权按表单中的模型处理。
+                            lane.owner.clone_from(&owner);
+                            lane.origin.clone_from(&origin);
+                            lane.label.clone_from(&label);
+                            lane.to = lang.into();
                             lane.pid = reading_pid;
                             lane.limit = if value(v, "scope") == "1" { 1 } else { 2 };
                         }

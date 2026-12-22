@@ -22,7 +22,7 @@
   "I18n": {
     "en_US": {
       "plugin_name": "LuxTranslate",
-      "plugin_description": "Translate selections, screenshots and longer texts in Wox. Read continuously and revise a section with 35B on demand.",
+      "plugin_description": "Translate text in Wox with Microsoft by default. Use Bilibili 9B for context and continuous reading, or 35B to refine a passage.",
       "language_probe": "en",
       "settings_group_no_setup": "Online translation",
       "settings_group_display": "Translation results",
@@ -100,7 +100,7 @@
     },
     "zh_CN": {
       "plugin_name": "LuxTranslate",
-      "plugin_description": "用 Wox 原生预览翻译选词、截图和长文。9B 快译，35B 按需精译，支持连读和局部修订。",
+      "plugin_description": "在 Wox 里翻译选词、截图和长文。默认用微软翻译，按需用哔哩哔哩 9B 补充语境、连读，或用 35B 局部精译。",
       "language_probe": "zh",
       "settings_group_no_setup": "在线翻译",
       "settings_group_display": "译文显示方式",

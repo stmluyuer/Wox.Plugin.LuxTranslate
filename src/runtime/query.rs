@@ -332,6 +332,9 @@ impl App {
             vec![r.owner.clone()]
         } else if !s.visible.is_empty() {
             s.visible.clone()
+        } else if s.default_id == "microsoft" && matches!(input.mode.as_str(), "read" | "book" | "write") {
+            // 只有主动请求模型能力时才换接收方，普通正文不因命中词条而转发。
+            vec!["index9".into()]
         } else {
             vec![s.default_id.clone()]
         };
