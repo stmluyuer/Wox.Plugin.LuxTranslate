@@ -235,6 +235,7 @@ pub struct Packet {
     body: Body,
     omit_reading: bool,
     show_fragment: bool,
+    zh: bool,
 }
 
 // 按请求组而不是原文行数计并发；每个组独立保留原段身份和参考范围。
@@ -263,7 +264,7 @@ pub fn next(
     while packets.len() < limit {
         let Some(offset) = e.units[at..].iter().position(|u| u.pending) else { break };
         at += offset;
-        let mut group = packet(e, p, at, long_form);
+        let mut group = packet(e, p, at, long_form, zh);
         // 手动续译、换源和跨过已完成的缺口都不能顺带重发范围外的旧段。
         if long_form && !e.isolated && !prior.is_empty() && prior.end == at {
             group.request.preceding = passage_context(&e.units[prior.clone()], &group.request.text);
@@ -277,7 +278,7 @@ pub fn next(
     Ok(packets)
 }
 
-fn packet(e: &Edition, p: &Source, index: usize, long_form: bool) -> Packet {
+fn packet(e: &Edition, p: &Source, index: usize, long_form: bool, zh: bool) -> Packet {
     let work = &e.units[index..];
     let source = work[0].source.as_str();
     let line = first_line(source);
@@ -358,6 +359,13 @@ fn packet(e: &Edition, p: &Source, index: usize, long_form: bool) -> Packet {
             Body::Single { packet, paired, suffix: item.map(|(_, suffix)| suffix.to_owned()), description };
         (text, body, preview)
     };
+    let show_fragment = if e.from_ocr {
+        // 仅屏蔽覆盖限定句及之前的包。并发前组是否已回填，由 preview 按当前段落身份判断。
+        group.iter().all(|u| !u.source.contains("[[LX"))
+            && qualifier_end(&e.units).is_none_or(|end| end < index)
+    } else {
+        can_preview && !waiting_on_qualifier(&e.units)
+    };
     Packet {
         request: Request {
             text,
@@ -373,7 +381,8 @@ fn packet(e: &Edition, p: &Source, index: usize, long_form: bool) -> Packet {
         revs: group.iter().map(|u| u.rev.clone()).collect(),
         body,
         omit_reading,
-        show_fragment: can_preview && !waiting_on_qualifier(&e.units),
+        show_fragment,
+        zh,
     }
 }
 
@@ -381,6 +390,19 @@ fn split_pair<'a>(text: &'a str, marker: &str) -> Option<(&'a str, &'a str)> {
     let (first, second) = text.split_once(marker)?;
     let (first, second) = (first.trim(), second.trim());
     (!first.is_empty() && !second.is_empty() && !second.contains(marker)).then_some((first, second))
+}
+
+// 名称和独立读法都只有一行。看见完整分隔符前，不把下一行归到第一段。
+fn preview_pair<'a>(text: &'a str, marker: &str) -> (&'a str, Option<&'a str>) {
+    if let Some((first, rest)) = text.split_once(marker) {
+        return (first.trim(), Some(rest.trim()));
+    }
+    let first = first_line(text.trim());
+    let first = match first.rfind("[[LX") {
+        Some(at) if marker.starts_with(&first[at..]) => &first[..at],
+        _ => first,
+    };
+    (first, None)
 }
 
 fn append(out: &mut Vec<Unit>, unit: &Unit, result: &str, strict: bool, omit_reading: bool) {
@@ -443,28 +465,81 @@ impl Packet {
         if e.units[..index].iter().any(|u| u.pending) {
             return None;
         }
-        let mut text: String =
-            e.units[..index].iter().flat_map(|u| [u.before.as_str(), u.text.as_str()]).collect();
+        let mut text = String::new();
+        let mut seam = None;
+        let mut push = |unit: &Unit, value: &str| {
+            if unit.continues {
+                seam = Some(text.len());
+            }
+            text.push_str(&unit.before);
+            text.push_str(value);
+        };
+        for unit in &e.units[..index] {
+            push(unit, &unit.text);
+        }
+        let work = &e.units[index..index + self.revs.len()];
         match &self.body {
             Body::Group(sections) => {
                 let mut parts = grouped_parts(partial, sections, true)?.into_iter();
-                for unit in &e.units[index..index + self.revs.len()] {
+                for unit in work {
                     // 未看到后一段正文前，不能把其前面的代码块接到仍在生成的句子中间。
                     if parts.len() == 0 {
                         break;
                     }
-                    text.push_str(&unit.before);
                     if unit.fixed {
-                        text.push_str(&unit.text);
+                        push(unit, &unit.text);
                     } else {
-                        text.push_str(&parts.next()?);
+                        push(unit, &parts.next()?);
                     }
                 }
             }
-            Body::Single { packet, .. } => {
-                text.push_str(&e.units[index].before);
-                text.push_str(&packet.preview(partial)?);
+            Body::Single { packet, paired: true, .. } => {
+                let (first, rest) = preview_pair(partial, "[[LXPAIR]]");
+                let standalone = packet.preview(first)?;
+                let mut readings = format!("{}{standalone}", tr(self.zh, "若独立说：", "If separate: "));
+                if let Some(joined) = rest.and_then(|s| packet.preview(s)) {
+                    readings.push('\n');
+                    readings.push_str(tr(self.zh, "若接上句：", "If continued: "));
+                    readings.push_str(&joined);
+                }
+                push(&work[0], &readings);
             }
+            Body::Single { packet, suffix: Some(suffix), description, .. } => {
+                let (name, rest) = if description.is_some() {
+                    preview_pair(partial, "[[LXTITLE]]")
+                } else {
+                    (partial, None)
+                };
+                let mut title = packet.preview(name)?;
+                // 只在名称已收齐时补上原始数量，不把正在生成的数量重复拼接。
+                if let Some(quantity) = re!(r"\s*[×✕]\s*[0-9]*\s*$").find(&title) {
+                    title.truncate(quantity.start());
+                }
+                if title.trim().is_empty() {
+                    return None;
+                }
+                if rest.is_some() {
+                    title.push_str(suffix);
+                }
+                push(&work[0], &title);
+                if let Some(detail) = description.as_ref().zip(rest).and_then(|(d, s)| d.preview(s)) {
+                    if let Some(unit) = work.get(1) {
+                        push(unit, &detail);
+                    } else {
+                        let source = &work[0].source;
+                        let tail = &source[first_line(source).len()..];
+                        text.push_str(&tail[..tail.len() - tail.trim_start().len()]);
+                        text.push_str(&detail);
+                    }
+                }
+            }
+            Body::Single { packet, .. } => push(&work[0], &packet.preview(partial)?),
+        }
+        if e.from_ocr && e.units.iter().skip(1).any(|u| u.continues) {
+            // 书签可能就在当前流式组内。没有越过书签时，只收到了上屏重合的内容。
+            let (old, fresh) = text.split_at(seam?);
+            let label = tr(self.zh, "从这里接读", "Continue here");
+            return Some(format!("{}\n\n── {label} ──\n{}", old.trim_end(), fresh.trim_start()));
         }
         Some(text.trim_start().to_owned())
     }
