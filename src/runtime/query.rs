@@ -195,10 +195,11 @@ impl App {
             };
             return Ok(self.reply(rows, ratio, filters));
         }
-        let lower = input.text.to_ascii_lowercase();
-        if input.text.trim().is_empty()
-            || lower.contains("{wox:selected_text}")
-            || lower.contains("{wox:clipboard_text}")
+        // 只有正文全是未展开的快捷键变量时才跳过，文档中的示例也属于待译正文。
+        let body = input.text.trim();
+        if body.is_empty()
+            || body.eq_ignore_ascii_case("{wox:selected_text}")
+            || body.eq_ignore_ascii_case("{wox:clipboard_text}")
         {
             return Ok(self.reply(Vec::new(), 0.0, filters));
         }
