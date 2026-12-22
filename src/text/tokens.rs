@@ -70,10 +70,18 @@ pub(super) fn spans(text: &str, row: bool) -> impl Iterator<Item = Range<usize>>
     })
 }
 
-pub(super) fn replace_spans(text: &str, row: bool, mut replace: impl FnMut(&str) -> String) -> String {
+pub(super) fn replace_spans(text: &str, row: bool, replace: impl FnMut(&str) -> String) -> String {
+    replace_ranges(text, spans(text, row), replace)
+}
+
+fn replace_ranges(
+    text: &str,
+    ranges: impl IntoIterator<Item = Range<usize>>,
+    mut replace: impl FnMut(&str) -> String,
+) -> String {
     let mut output = String::with_capacity(text.len());
     let mut offset = 0;
-    for span in spans(text, row) {
+    for span in ranges {
         output.push_str(&text[offset..span.start]);
         output.push_str(&replace(&text[span.clone()]));
         offset = span.end;
@@ -90,28 +98,84 @@ pub(super) fn plain(text: &str) -> String {
 pub(crate) struct Protected {
     pub text: String,
     prefix: String,
+    offset: usize,
     parts: Vec<String>,
     row: bool,
 }
 
 pub(crate) fn protect(source: &str) -> Protected {
+    protect_at(source, 0)
+}
+
+// 只在未保护的正文里找开括号，避免把行内代码里的方括号当成链接。
+// 遇到 LOCATION 已识别的链接尾部再补入开头，标签里的其他标记仍按原位置编号。
+fn link_ranges(source: &str, row: bool) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut opening = None;
+    let mut cursor = 0;
+    for span in spans(source, row) {
+        let plain = &source[cursor..span.start];
+        if let Some(at) = plain.rfind(['[', ']', '\r', '\n']) {
+            opening = None;
+            if plain.as_bytes()[at] == b'[' && !plain[..at].ends_with('\\') {
+                let start = cursor + at - usize::from(plain[..at].ends_with('!'));
+                opening = Some((ranges.len(), start..cursor + at + 1));
+            }
+        }
+        if source[span.clone()].starts_with("](") {
+            if let Some((index, open)) = opening.take() {
+                ranges.insert(index, open);
+            }
+        }
+        cursor = span.end;
+        ranges.push(span);
+    }
+    ranges
+}
+
+// 同一请求内连续编号；模型把标记移到别段时，不能碰巧换回那一段的同号内容。
+pub(crate) fn protect_at(source: &str, offset: usize) -> Protected {
     let mut prefix = "[[LX".to_owned();
     while source.contains(&prefix) {
         prefix.push('X');
     }
     let row = source.contains(['|', '\t']);
     let mut parts = Vec::new();
-    let text = replace_spans(source, row, |part| {
+    let mark = |part: &str| {
         parts.push(part.to_owned());
-        format!("{prefix}{}]]", parts.len())
-    });
-    Protected { text, prefix, parts, row }
+        format!("{prefix}{}]]", offset + parts.len())
+    };
+    let text = if source.contains("](") {
+        replace_ranges(source, link_ranges(source, row), mark)
+    } else {
+        replace_spans(source, row, mark)
+    };
+    Protected { text, prefix, offset, parts, row }
 }
 
 impl Protected {
-    pub fn restore(&self, mut result: &str) -> Result<String, &'static str> {
+    pub(crate) fn next_offset(&self) -> usize {
+        self.offset + self.parts.len()
+    }
+
+    pub fn restore(&self, result: &str) -> Result<String, &'static str> {
+        self.restore_inner(result, false)
+    }
+
+    pub(crate) fn preview(&self, result: &str) -> Option<String> {
+        self.restore_inner(result, true).ok().filter(|s| !s.trim().is_empty())
+    }
+
+    fn restore_inner(&self, mut result: &str, streaming: bool) -> Result<String, &'static str> {
+        if streaming {
+            // 原文自带 [[LX 时无法区分字面内容和跨包前缀，只在终态按避碰后的前缀还原。
+            if self.prefix != "[[LX" {
+                return Err(MARKER_ERROR);
+            }
+            result = visible_prefix(result);
+        }
         if self.parts.is_empty() {
-            return Ok(result.to_owned());
+            return if result.contains(&self.prefix) { Err(MARKER_ERROR) } else { Ok(result.to_owned()) };
         }
         let mut seen = vec![false; self.parts.len()];
         let mut boundary = None;
@@ -119,14 +183,19 @@ impl Protected {
         while let Some((before, rest)) = result.split_once(&self.prefix) {
             restored.push_str(before);
             let (raw, after) = rest.split_once("]]").ok_or(MARKER_ERROR)?;
-            let i = raw.parse::<usize>().ok().and_then(|id| id.checked_sub(1)).ok_or(MARKER_ERROR)?;
+            let id = raw.parse::<usize>().map_err(|_| MARKER_ERROR)?;
+            let i = id.checked_sub(self.offset + 1).ok_or(MARKER_ERROR)?;
             let part = self.parts.get(i).ok_or(MARKER_ERROR)?;
-            if seen[i] || !raw.bytes().all(|c| c.is_ascii_digit()) {
+            if seen[i] || raw.starts_with(['+', '0']) {
                 return Err(MARKER_ERROR);
             }
             seen[i] = true;
-            // 普通参数可随语序移动，但表格列、标签和格式边界不可交换。
-            if self.row || part.starts_with([' ', '\t', '|', '<', '*', '~']) {
+            // 普通参数可随语序移动，但表格列、链接目标、标签和格式边界不可交换。
+            if self.row
+                || part.starts_with([' ', '\t', '|', '<', '*', '~'])
+                || matches!(part.as_str(), "[" | "![")
+                || part.starts_with("](")
+            {
                 if boundary.is_some_and(|last| i < last) {
                     return Err(MARKER_ERROR);
                 }
@@ -136,11 +205,56 @@ impl Protected {
             result = after;
         }
         restored.push_str(result);
-        if seen.contains(&false) || restored.contains(&self.prefix) {
+        if (!streaming && seen.contains(&false)) || restored.contains(&self.prefix) {
             return Err(MARKER_ERROR);
         }
         Ok(restored)
     }
+}
+
+// 只隐藏包尾仍可能补全的标记；已闭合的标记始终交给还原逻辑校验。
+fn visible_prefix(text: &str) -> &str {
+    let text = text.trim_end();
+    if let Some((body, raw)) = text.rsplit_once("[[LX") {
+        let raw = raw.strip_prefix('B').unwrap_or(raw);
+        if raw.strip_suffix(']').unwrap_or(raw).bytes().all(|c| c.is_ascii_digit()) {
+            return body.trim_end();
+        }
+    }
+    for prefix in ["[[L", "[[", "["] {
+        if let Some(body) = text.strip_suffix(prefix) {
+            return body.trim_end();
+        }
+    }
+    text
+}
+
+pub(crate) fn grouped_parts(
+    mut text: &str,
+    sections: &[Protected],
+    streaming: bool,
+) -> Option<Vec<String>> {
+    let mut parts = Vec::with_capacity(sections.len());
+    while let Some((body, rest)) = text.split_once("[[LXB") {
+        let index = parts.len() + 1;
+        if body.trim().is_empty() || index >= sections.len() {
+            return None;
+        }
+        // 即使分隔符只收到一半，前一段也必须已经收齐所有行内标记。
+        parts.push(sections[index - 1].restore(body.trim()).ok()?);
+        let marker = format!("{index}]]");
+        if streaming && marker.starts_with(rest) {
+            return Some(parts);
+        }
+        text = rest.strip_prefix(&marker)?;
+    }
+
+    let section = sections.get(parts.len())?;
+    let tail = section.restore_inner(text.trim(), streaming).ok()?;
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    (!parts.is_empty() && (streaming || parts.len() == sections.len())).then_some(parts)
 }
 
 fn chunks(text: &str) -> Vec<&str> {

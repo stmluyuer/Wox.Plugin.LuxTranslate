@@ -112,6 +112,8 @@ pub struct Request {
     pub task: String,
     pub purpose: String,
     pub references: Vec<String>,
+    // 本次请求临时附带的篇内原文，不写入译本或连读记录。
+    pub preceding: Vec<String>,
     pub terms: Vec<Term>,
     pub candidate: String,
     pub tone: String,
