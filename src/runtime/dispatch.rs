@@ -351,7 +351,7 @@ impl App {
                 Err(reason) => Err(reason),
                 Ok(Some(text)) => Ok(text),
                 Ok(None) => {
-                    if !event.data.is_empty() && now >= active.next_paint {
+                    if at == 0 && !event.data.is_empty() && now >= active.next_paint {
                         self.progress(&mut active, now);
                     }
                     self.pending.insert(key, active);
@@ -429,8 +429,12 @@ impl App {
                 edition.fragment = fragment;
             }
         }
-        if !active.parts.is_empty() {
-            self.checked_progress(&active.work);
+        if let Some(next) = active.parts.first() {
+            // 并发截图按原文顺序预读。后组先结束只存快照；前组结束时立即接上
+            // 后组已缓存的正文，不能让较短的已校验前缀覆盖正在阅读的草稿。
+            let paint_checked = !edition.from_ocr
+                || (next.order > part.order && !self.progress(&mut active, now()));
+            self.checked_progress(&active.work, paint_checked);
             self.pending.insert(key, active);
             return;
         }
@@ -439,7 +443,7 @@ impl App {
             let fragment = std::mem::take(&mut edition.fragment);
             self.deliver(c, active.work, Err(reason), &fragment);
         } else if edition.units.iter().any(|u| u.pending) {
-            self.checked_progress(&active.work);
+            self.checked_progress(&active.work, true);
             // 续发权只在本次 HTTP 回调里有效。直接沿用原任务，不能转交定时器或刷新查询。
             self.schedule(c, active.work, None);
         } else {
@@ -500,30 +504,48 @@ impl App {
         self.advance_queue(c, false);
     }
 
-    fn progress(&mut self, p: &mut Pending, now: u64) {
+    fn progress(&mut self, p: &mut Pending, now: u64) -> bool {
         let Some(part) = p.parts.first() else {
-            return;
+            return false;
         };
-        let Reply::Translation(decoder, packet) = &part.reply else { return };
+        let Reply::Translation(decoder, packet) = &part.reply else { return false };
         let partial = match &p.work.payload {
-            Payload::Passage { edition, .. } if !edition.from_ocr => {
+            Payload::Passage { edition, .. } => {
                 // 只有 Packet 掌握段落和格式的映射。单段也必须先还原再展示，不能直接输出模型片段。
                 packet.as_ref().and_then(|packet| packet.preview(edition, decoder.visible()))
             }
             Payload::One { to: Single::Image(_), .. } => Some(decoder.partial()),
             _ => None,
         };
-        if let Some(draft) = partial.filter(|text| !text.trim().is_empty()) {
-            // 9B 正文的首个常规文本块随到随显，长文开头也一样。
-            // 只按实际译文计量，空事件和分隔符不占首字的刷新机会。
-            if p.work.source.provider != "index9" || packet.is_none() || text::len16(&draft) > text::BLOCK_LIMIT {
-                p.next_paint = now.saturating_add(120);
-            }
-            self.frame(&p.work.row, &draft, true);
+        let Some(draft) = partial.filter(|text| !text.trim().is_empty()) else { return false };
+        // 只按实际译文计量，空事件和分隔符不占首字的刷新机会。
+        let immediate = matches!(&p.work.payload, Payload::Passage { edition, .. }
+            if edition.from_ocr || p.work.source.provider == "index9");
+        if !immediate || text::len16(&draft) > text::BLOCK_LIMIT {
+            p.next_paint = now.saturating_add(120);
         }
+        let current;
+        let row = match &p.work.payload {
+            Payload::Passage { edition, to: Destination::Primary { group, index }, .. }
+                if edition.from_ocr && p.work.detached =>
+            {
+                // /last 重新绑定的是新行。离开预览后只更新本次截图的内存草稿，
+                // 不触碰旧行、正式译本、历史记录或剪贴板。
+                let Some(batch) = self.batch.as_mut().filter(|b| b.shot && b.doc.id == *group) else {
+                    return false;
+                };
+                crate::view::excerpt(&draft).clone_into(&mut batch.partial);
+                let Some(id) = batch.rows.get(*index) else { return true };
+                current = id.clone();
+                &current
+            }
+            _ => &p.work.row,
+        };
+        self.frame(row, &draft, true);
+        true
     }
 
-    fn checked_progress(&mut self, work: &Work) {
+    fn checked_progress(&mut self, work: &Work, paint: bool) {
         let Payload::Passage { edition, to, .. } = &work.payload else {
             return;
         };
@@ -540,7 +562,7 @@ impl App {
         } else if let Destination::Revision(job) = to {
             self.checkpoint_change(job, edition);
         }
-        if pipeline::waiting_on_qualifier(&edition.units) {
+        if !paint || pipeline::waiting_on_qualifier(&edition.units) {
             return;
         }
         let mut row = work.row.clone();

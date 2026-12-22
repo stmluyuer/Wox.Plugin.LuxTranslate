@@ -14,6 +14,7 @@ pub struct Batch {
     pub shot: bool,
     pub silent: bool,
     pub suppressed: bool,
+    // 仅供 /last 恢复当前截图的预览，可能是尚未校验完的流式草稿。
     pub partial: String,
     pub requests: usize,
     completed: HashSet<usize>,
@@ -49,7 +50,7 @@ impl Batch {
         }
     }
 
-    // OCR 只展示已对齐的正文。标题、列表前缀或未到齐的限定语不能先行成为可执行指令。
+    // 没有流式草稿时，已完成组仍按正文可读性决定是否提前展示。
     pub(super) fn readable(&self, e: &Edition, zh: bool, preview: &mut String) -> bool {
         let end = e.units.iter().position(|u| u.pending).unwrap_or(e.units.len());
         let ready = &e.units[..end];
