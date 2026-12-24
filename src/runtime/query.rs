@@ -252,7 +252,8 @@ impl App {
                 .collect();
             return Ok(self.reply(rows, 0.38, filters));
         }
-        let granted = eligible.iter().all(|p| self.book.ok(p)) && host::connected(c, &eligible);
+        let granted = plan.keeps_name()
+            || (eligible.iter().all(|p| self.book.ok(p)) && host::connected(c, &eligible));
         let multi = plan.sources.len() > 1;
         if silent {
             let title = if !granted {
@@ -380,6 +381,15 @@ impl App {
         } else {
             &s.ocr_display
         };
+        if input.origin == "ocr"
+            && matches!(input.mode.as_str(), "" | "single")
+            && !self.typing_ocr
+            && display != "copy"
+            && lane.is_none()
+            && !paused
+        {
+            pipeline::detect_codes(&mut drafts, &sources);
+        }
         Ok(Plan {
             display: display.to_owned(),
             input,
@@ -489,6 +499,9 @@ impl App {
             next.input.mode = "single".into();
             next.sources = vec![p.clone()];
             next.drafts = vec![pipeline::plan(&next.input, &self.settings, p, &[], None)];
+            if plan.drafts.iter().any(|e| e.code_enabled) {
+                pipeline::detect_code(&mut next.drafts[0], p);
+            }
         }
         if next.sources.len() > 1 {
             let latest = self.catalog.load(c)?;
@@ -518,6 +531,13 @@ impl App {
 }
 
 impl Plan {
+    // 这些名称不启动请求。等用户选择「翻译名称」时才确认拆词和接收方。
+    pub(super) fn keeps_name(&self) -> bool {
+        self.drafts.iter().all(|e| {
+            !e.error.is_empty() || (e.complete() && pipeline::fixed_name(e).is_some())
+        })
+    }
+
     pub(super) fn eligible(&self) -> Vec<Source> {
         self.sources
             .iter()
@@ -534,6 +554,7 @@ impl Plan {
                     && a.error.is_empty() == b.error.is_empty()
                     && a.from == b.from
                     && a.to == b.to
+                    && a.code == b.code
                     && a.references == b.references
                     && a.terms == b.terms
             })

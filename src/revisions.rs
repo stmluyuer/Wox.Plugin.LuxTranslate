@@ -141,6 +141,8 @@ fn splice(active: &Edition, range: Range<usize>, replacements: &[Unit], title: &
     result.title = title.to_owned();
     result.range = None;
     result.applied_section = None;
+    result.code = None;
+    result.code_enabled = false;
     result.alternative.clear();
     result.previous_target.clear();
     result.ambiguous = false;
@@ -311,6 +313,11 @@ pub fn resume(d: &mut Entry, base: &Edition, next: &Edition) -> bool {
             continue;
         }
         matched = true;
+        // 释义只适用于单一正文块。换源补译若走普通翻译，不能沿用原来源的材料及标签。
+        if version.code_enabled {
+            version.code.clone_from(&next.code);
+            version.code_enabled = next.code_enabled;
+        }
         let (range, applied) = (version.range, version.applied_section);
         let mut units = Vec::with_capacity(version.units.len());
         let mut waiting_here = false;

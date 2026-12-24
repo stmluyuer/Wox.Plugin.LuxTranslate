@@ -12,6 +12,7 @@ macro_rules! re {
 }
 
 pub(crate) use re;
+pub(crate) mod code;
 mod context;
 mod risks;
 mod tokens;

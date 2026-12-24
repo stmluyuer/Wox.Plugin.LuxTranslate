@@ -40,6 +40,7 @@ impl App {
         let t = |cn: &'static str, en: &'static str| tr(zh, cn, en);
         let section = f.section;
         let candidate = f.index(d) != Some(d.active);
+        let automatic = section.is_none() && e.code.as_ref().is_some_and(|m| !m.manual());
         let mut out = Vec::new();
         let route = |label: &str, page: &str| Action::go(label, format!("/{page} {}", d.id));
         let at = if candidate && section.is_some() { revisions::placement(d.current(), e) } else { None };
@@ -151,6 +152,27 @@ impl App {
                     t("撤回上次采用", "Undo adoption")
                 };
                 out.push(Action::new(label, move |app, c, id| app.undo(c, id, &focus)).named("undo"));
+            }
+            if automatic {
+                out.push(edit_action(
+                    t("按普通文本重译", "Retranslate as plain text"),
+                    f,
+                    Edit { plain: true, ..Edit::default() },
+                ));
+            } else if section.is_none() {
+                if let Some(words) = pipeline::fixed_name(e) {
+                    let label = format!("{} → {}", t("翻译名称", "Translate name"), scope.provider_name);
+                    out.push(edit_action(
+                        &label,
+                        f,
+                        Edit {
+                            provider: Some(scope.owner.clone()),
+                            fixed_name: Some(words),
+                            strip_extras: true,
+                            ..Edit::default()
+                        },
+                    ));
+                }
             }
             let label = if !basis.detail.is_empty() {
                 t("附本条用途精译 · 35B", "Refine with item description · 35B")
@@ -590,7 +612,7 @@ impl App {
                 )
             },
         ));
-        if done {
+        if done && (section.is_some() || e.code.is_none()) {
             out.push(edit_action(t("重新翻译", "Translate again"), f, Edit::default()));
         }
         if d.editions.len() > 1 {

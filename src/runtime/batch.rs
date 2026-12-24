@@ -170,8 +170,10 @@ impl App {
         let clipboard = if copy { host::clipboard_mark(c, &self.platform) } else { None };
         let completed: HashSet<_> =
             plan.drafts.iter().enumerate().filter_map(|(i, e)| (!e.error.is_empty()).then_some(i)).collect();
+        let kept_name = plan.keeps_name();
         if completed.len() == plan.sources.len()
-            || !plan.sources.iter().enumerate().all(|(i, p)| completed.contains(&i) || self.book.ok(p))
+            || (!kept_name
+                && !plan.sources.iter().enumerate().all(|(i, p)| completed.contains(&i) || self.book.ok(p)))
         {
             return Err(tr(zh, "尚未确认发送范围", "Confirm sharing first").into());
         }
@@ -272,6 +274,10 @@ impl App {
                 continue;
             }
             let draft = b.doc.editions[index].clone();
+            if kept_name {
+                self.primary_done(c, &group, index, draft);
+                continue;
+            }
             let id = ids.get(index).map_or("", String::as_str);
             self.start_passage(
                 c,

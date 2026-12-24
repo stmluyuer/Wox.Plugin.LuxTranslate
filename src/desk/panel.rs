@@ -54,7 +54,16 @@ impl App {
         } else {
             reading.as_ref().map_or_else(|| target.clone(), |r| r.fresh.clone())
         };
-        let mut notes = if done { text::quality_notes(&raw, &target, zh) } else { Vec::new() };
+        let mut notes = match (done, &e.code) {
+            (false, _) => Vec::new(),
+            (true, Some(CodeReading::Name { words, .. })) => text::quality_notes(words, &target, zh),
+            (true, Some(CodeReading::Direct { words, note })) => {
+                // 只核对送译词串和服务正文，不把本地说明中的数量和疑似拼写当作译文。
+                let body = target.trim_end().strip_suffix(note.as_str()).unwrap_or(&target);
+                text::quality_notes(words, body.trim_end(), zh)
+            }
+            _ => text::quality_notes(&raw, &target, zh),
+        };
         let identity = text::identity_notice(&raw, &target, &scope.from, &scope.to, zh);
         if e.unchanged {
             notes.insert(
@@ -150,7 +159,11 @@ impl App {
         } else {
             e.error.clone()
         });
+        let mode = e.code.as_ref().filter(|_| f.section.is_none()).map(|m| m.label(zh));
         let mut meta = vec![section, info(&scope)];
+        if let Some(label) = mode {
+            meta.push(label.into());
+        }
         if f.section.is_none() {
             let mut providers = Vec::new();
             for u in e.units.iter().filter(|u| !u.fixed && !u.pending) {
@@ -181,7 +194,11 @@ impl App {
             meta.push(t("含限制条件，请看完整译文", "Conditions apply · Read in full").into());
         }
         if e.units.iter().all(|u| u.fixed) {
-            meta.push(t("原样保留 · 无须翻译", "Kept unchanged").into());
+            meta.push(if pipeline::fixed_name(e).is_some() {
+                t("原样保留 · 可在操作中翻译名称", "Kept unchanged · Translate name in actions").into()
+            } else {
+                t("原样保留 · 无须翻译", "Kept unchanged").into()
+            });
         }
         if !used.is_empty() {
             meta.push(format!("{}{}", t("参考 ", "Context "), used.len()));
@@ -191,7 +208,10 @@ impl App {
         }
         let detail = joined(meta);
         let subtitle = if parallel || (!done && d.editions.len() > 1) {
-            scope.provider_name.clone()
+            match mode {
+                Some(label) => format!("{} · {label}", scope.provider_name),
+                None => scope.provider_name.clone(),
+            }
         } else {
             joined(vec![notes.join(" · "), detail.clone()])
         };

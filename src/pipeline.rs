@@ -1,4 +1,7 @@
-use crate::domain::{tr, uid, Edition, Input, Link, Reading, Request, Settings, Source, Term, Unit, Usage};
+use crate::domain::{
+    tr, uid, CodeReading, Edition, Input, Link, Reading, Request, Settings, Source, Term, Unit, Usage,
+};
+use crate::text::code::{self, Detected};
 use crate::text::{
     align_text, byte_at, context_window, continuation, detect_language, grouped_parts, item_parts, len16,
     match_terms, passage_context, protect, protect_at, re, split_text, strict_weekday, Protected, BLOCK_LIMIT,
@@ -116,6 +119,94 @@ pub fn prepare(text: &str, at: Option<usize>, batch: bool) -> Vec<Unit> {
         }
     }
     units
+}
+
+fn code_eligible(e: &Edition) -> bool {
+    e.from_ocr
+        && matches!(e.from.as_str(), "en" | "auto")
+        && e.to == "zh"
+        && e.task == "translate"
+        && !e.continuous
+        && !e.paused
+        && e.link.is_none()
+        && e.references.is_empty()
+        && e.terms.is_empty()
+        && e.tone.is_empty()
+}
+
+// 只取一个完整正文块。尾部空白也可能是独立的 fixed 段；列表前缀和缩进代码不能剥掉后再判。
+fn code_unit(e: &Edition) -> Option<usize> {
+    let mut body = e.units.iter().enumerate().filter(|(_, u)| !u.source.trim().is_empty());
+    let (i, u) = body.next()?;
+    let indent = u.before.rsplit(['\r', '\n']).next().unwrap_or_default();
+    if body.next().is_some()
+        || !u.before.trim().is_empty()
+        || indent.contains('\t')
+        || indent.starts_with("    ")
+        || len16(&u.source) > BLOCK_LIMIT
+        || u.source.contains("[[LX")
+    {
+        return None;
+    }
+    Some(i)
+}
+
+// 非连读的同次截图各来源共用原文和切段；词表等上下文是否生效仍由每个来源独立决定。
+pub fn detect_codes(drafts: &mut [Edition], sources: &[Source]) {
+    let detected = drafts.iter().find(|e| code_eligible(e)).and_then(|e| {
+        let unit = &e.units[code_unit(e)?];
+        if unit.fixed || protect(&unit.source).text != unit.source {
+            return None;
+        }
+        code::detect(&unit.source)
+    });
+    for (e, p) in drafts.iter_mut().zip(sources) {
+        e.code_enabled = code_eligible(e);
+        if !e.code_enabled {
+            continue;
+        }
+        e.code = match &detected {
+            Some(Detected::Name(words)) => Some(CodeReading::Name { words: words.clone(), manual: false }),
+            Some(Detected::Fields(_)) if p.general() => Some(CodeReading::Fields),
+            Some(Detected::Calls(_)) if p.general() => Some(CodeReading::Calls),
+            Some(Detected::Fields(Some(part)) | Detected::Calls(Some(part))) if p.provider == "microsoft" => {
+                Some(CodeReading::Direct { words: part.text.clone(), note: part.note.clone() })
+            }
+            _ => None,
+        };
+    }
+}
+
+pub fn detect_code(e: &mut Edition, p: &Source) {
+    detect_codes(std::slice::from_mut(e), std::slice::from_ref(p));
+}
+
+fn fixed_material(e: &Edition) -> Option<(usize, String)> {
+    let i = code_unit(e)?;
+    let unit = &e.units[i];
+    unit.fixed.then(|| code::fixed_name(&unit.source))?.map(|words| (i, words))
+}
+
+pub fn fixed_name(e: &Edition) -> Option<String> {
+    if !e.code_enabled {
+        return None;
+    }
+    fixed_material(e).map(|(_, words)| words)
+}
+
+// 只有用户主动选择的候选可把原样保留的名称变成待译段；原版本和原始拼写不动。
+pub fn enable_fixed_name(e: &mut Edition) -> Option<String> {
+    if !code_eligible(e) {
+        return None;
+    }
+    let (index, words) = fixed_material(e)?;
+    let unit = &mut e.units[index];
+    unit.fixed = false;
+    unit.pending = true;
+    unit.text.clear();
+    e.code_enabled = true;
+    e.code = Some(CodeReading::Name { words: words.clone(), manual: true });
+    Some(words)
 }
 
 pub fn parts_text(e: &Edition) -> String {
@@ -319,7 +410,20 @@ fn packet(e: &Edition, p: &Source, index: usize, long_form: bool, zh: bool) -> P
     } else {
         ""
     };
-    let (text, body, can_preview) = if sections.len() > 1 {
+    let (text, body, can_preview) = if let Some(reading) = &e.code {
+        // 名称只送拆词后的材料。字段和调用的释义需要原文，但不把完整代码交给独立解读入口。
+        let (kind, material) = match reading {
+            CodeReading::Name { words, .. } => ("code_name", words.as_str()),
+            CodeReading::Fields => ("code_fields", source),
+            CodeReading::Calls => ("code_calls", source),
+            CodeReading::Direct { words, .. } => ("code_terms", words.as_str()),
+        };
+        purpose = kind;
+        let packet = protect(material);
+        let text = packet.text.clone();
+        let body = Body::Single { packet, paired: false, suffix: None, description: None };
+        (text, body, true)
+    } else if sections.len() > 1 {
         let mut text = String::new();
         for (i, part) in sections.iter().enumerate() {
             if i != 0 {
@@ -629,7 +733,22 @@ impl Packet {
             return Err(MARKER_ERROR);
         }
         let first = &work[0];
-        if detail.is_empty() {
+        if let Some(reading) = &e.code {
+            // 释义不是逐句翻译。整块沿用原段身份，避免误配字段，也不让缺项说明变成一段新原文。
+            if let CodeReading::Direct { note, .. } = reading {
+                if !note.is_empty() {
+                    result.push('\n');
+                    result.push_str(note);
+                }
+            }
+            built.push(Unit {
+                rev: first.rev.clone(),
+                before: first.before.clone(),
+                source: first.source.clone(),
+                text: result,
+                ..Unit::default()
+            });
+        } else if detail.is_empty() {
             add(&mut built, first, &result);
         } else {
             // 物品名独立复制；说明句的修订身份用于以后核对用途，不能改取任意相邻段。

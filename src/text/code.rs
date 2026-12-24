@@ -1,0 +1,214 @@
+pub(crate) enum Detected {
+    Name(String),
+    Fields(Option<Direct>),
+    Calls(Option<Direct>),
+}
+
+pub(crate) struct Direct {
+    pub text: String,
+    pub note: String,
+}
+
+// 只切 ASCII 名称。HTTPServer 在 S 前断开，Player2、Vector3 保留编号。
+fn words(name: &str) -> String {
+    let mut result = String::new();
+    for part in name.split('_').filter(|s| !s.is_empty()) {
+        if !result.is_empty() {
+            result.push(' ');
+        }
+        let bytes = part.as_bytes();
+        for (i, b) in bytes.iter().copied().enumerate() {
+            if i > 0 && b.is_ascii_uppercase()
+                && (!bytes[i - 1].is_ascii_uppercase()
+                    || bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase))
+            {
+                result.push(' ');
+            }
+            result.push(char::from(if i == 0 { b.to_ascii_uppercase() } else { b }));
+        }
+    }
+    result
+}
+
+fn uncertain(name: &str) -> bool {
+    re!(r"^[0-9]|[0-9][a-z]").is_match(name)
+}
+
+// 只给原样保留的单名提供主动操作；不从成员访问、参数或代码块里捞名称。
+pub(crate) fn fixed_name(source: &str) -> Option<String> {
+    let name = source.strip_suffix("()").unwrap_or(source);
+    if (name == source && !name.contains('_'))
+        || !re!(r"^_?[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*$").is_match(name)
+    {
+        return None;
+    }
+    let phrase = words(name);
+    phrase.contains(' ').then_some(phrase)
+}
+
+fn action(phrase: &str) -> bool {
+    re!(r"^(?:Get|Set|Is|Has|Can|Should|Try|Find|Read|Write|Load|Save|Create|Build|Add|Remove|Delete|Clear|Reset|Update|Check|Show|Hide|Enable|Disable|Start|Stop|Run|Move|Draw|Render|Calculate|Compute|Convert|Parse|Format|Send|Receive|Handle|On) ").is_match(phrase)
+}
+
+fn name(source: &str) -> Option<String> {
+    let parts = re!(r"^(_?[A-Za-z][A-Za-z0-9_]*)(?: *[(（][ )）,，;；。]*)?$")
+        .captures(source)?;
+    let phrase = words(&parts[1]);
+    (action(&phrase) && !uncertain(&parts[1])).then_some(phrase)
+}
+
+fn fields(lines: &[&str]) -> Option<Detected> {
+    let mut phrases = Vec::new();
+    let mut skipped = Vec::new();
+    let mut clear_types = 0;
+    for line in lines {
+        let row = re!(r"^(?:([a-z ]+) +)?([A-Za-z][A-Za-z0-9_]*) +(_?[A-Za-z][A-Za-z0-9_]*)(?: *= *(?:true|false|null|[-+]?[0-9]+(?:\.[0-9]+)?[fd]?))? *[;；,，]?$")
+            .captures(line)?;
+        // OCR 可能拆开修饰词；仅在判断声明结构时合并，不改动待译名称。
+        let modifiers = row.get(1).map_or("", |m| m.as_str()).replace(' ', "");
+        if !re!(r"^(?:private|public|protected|internal|static|readonly|const|final|volatile)*$")
+            .is_match(&modifiers)
+        {
+            return None;
+        }
+        let ty = &row[2];
+        let field = row.get(3)?.as_str();
+        let phrase = words(field);
+        let builtin = re!(r"^(?:bool|boolean|byte|char|short|int|long|uint|float|double|decimal|string|var|let)$").is_match(ty);
+        // 单行里「大写词 + 驼峰词」也可能是操作文案，不能单凭词形推断自定义类型。
+        if modifiers.is_empty() && !line.ends_with([';', '；'])
+            && (!phrase.contains(' ') || (!builtin && lines.len() == 1 && !line.contains('=')))
+        {
+            return None;
+        }
+        if builtin || (ty.starts_with(|c: char| c.is_ascii_uppercase())
+            && (!modifiers.is_empty() || phrase.contains(' ')))
+        {
+            clear_types += 1;
+        } else if modifiers.is_empty() || !ty.contains(|c: char| c.is_ascii_digit()) {
+            return None;
+        }
+        if uncertain(field) {
+            skipped.push(field);
+        } else {
+            phrases.push(phrase);
+        }
+    }
+    if clear_types == 0 {
+        return None;
+    }
+    let direct = (!phrases.is_empty()).then(|| Direct {
+        text: phrases.join("; "),
+        note: if skipped.is_empty() {
+            String::new()
+        } else {
+            format!("另有 {} 个名称拼写存疑，未译：{}。", skipped.len(), skipped.join("、"))
+        },
+    });
+    Some(Detected::Fields(direct))
+}
+
+// 折行的数值可能属于上一个调用，也可能是 OCR 错序；不拼接数值。
+fn numeric_tail(line: &str) -> bool {
+    let tail = re!(r"^new +[A-Za-z0-9_]+ *[(（]").find(line).map_or(line, |m| &line[m.end()..]);
+    tail.contains(|c: char| c.is_ascii_digit())
+        && !re!(r"[A-Za-z]{3}").is_match(tail)
+        && re!(r"^[-+.,，()（） @A-Za-z0-9]*\p{Han}?$").is_match(tail)
+}
+
+fn calls(lines: &[&str]) -> Option<Detected> {
+    let mut phrases = Vec::new();
+    let mut count = 0;
+    let mut partial = false;
+    for line in lines {
+        let body = line.trim_end_matches([';', '；']).trim_end();
+        if numeric_tail(body) {
+            partial = true;
+            continue;
+        }
+        let (head, tail) = body.split_once(['(', '（'])?;
+        let (member, method) = match head.rsplit_once('.') {
+            Some((receiver, method))
+                if re!(r"^[A-Za-z0-9_.]+(?: +[0-9\p{S}]+)*$").is_match(receiver.trim()) =>
+            {
+                (true, method.trim())
+            }
+            None => (false, head.trim()),
+            _ => return None,
+        };
+        let clean = re!(r"^[A-Za-z][A-Za-z0-9_]*$").is_match(method) && !uncertain(method);
+        if !clean && !(member && method.contains(|c: char| c.is_ascii_digit())) {
+            return None;
+        }
+        let method_words = if clean { words(method) } else { String::new() };
+        if !member && !action(&method_words) {
+            return None;
+        }
+        let mut args = tail.trim();
+        let mut phrase = None;
+        if let Some(pair) = re!(r#"^["“]([^"”]+)["”] *[,，] *(.*)$"#).captures(args) {
+            let key = pair.get(1)?.as_str().trim();
+            args = pair.get(2)?.as_str();
+            // 引号不等于参数键。只收结构明确的下划线键，或与方法词组吻合的键。
+            if re!(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$").is_match(key) && !uncertain(key) {
+                phrase = Some(words(key));
+            } else if re!(r"^[a-z]+(?: +[a-z]+)*$").is_match(key)
+                && format!(" {} ", method_words.to_ascii_lowercase()).contains(&format!(" {key} "))
+            {
+                phrase = Some(words(&key.replace(' ', "_")));
+            } else if uncertain(key) && key.contains('_') {
+                partial = true;
+            } else {
+                return None;
+            }
+        } else if !clean && uncertain(args)
+            && re!(r#"^["“][A-Za-z0-9_ ()（）.,，、]*["”]$"#).is_match(args)
+            && !re!(r"[A-Za-z]{2,} +[A-Za-z]{2,}").is_match(args)
+        {
+            // 方法名和引号内的标识符都有错字，不能据此补造参数键。
+            partial = true;
+            continue;
+        } else if clean && method_words.contains(' ') {
+            phrase = Some(method_words);
+        }
+        if !re!(r"^[-+.,，()（） @A-Za-z0-9_]*$").is_match(args)
+            || re!(r"[a-zA-Z]{2,} +[a-zA-Z]{2,}").is_match(args.trim_start_matches("new "))
+        {
+            return None;
+        }
+        partial |= !clean || !args.ends_with([')', '）']) || args.contains('@');
+        if clean {
+            count += 1;
+        }
+        if let Some(phrase) = phrase {
+            if !phrases.contains(&phrase) {
+                phrases.push(phrase);
+            }
+        } else {
+            partial = true;
+        }
+    }
+    if count < 2 {
+        return None;
+    }
+    let direct = (phrases.len() > 1).then(|| Direct {
+        text: phrases.join("; "),
+        note: if partial { "仅译可辨名称，另有内容未识别。".into() } else { String::new() },
+    });
+    Some(Detected::Calls(direct))
+}
+
+pub(crate) fn detect(source: &str) -> Option<Detected> {
+    if let Some(phrase) = name(source) {
+        return Some(Detected::Name(phrase));
+    }
+    let lines: Vec<_> = source.split_inclusive(['\r', '\n', ';', '；'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if source.contains(['(', '（']) {
+        calls(&lines)
+    } else {
+        fields(&lines)
+    }
+}

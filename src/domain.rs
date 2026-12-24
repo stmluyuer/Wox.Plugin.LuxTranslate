@@ -220,6 +220,29 @@ pub struct Unit {
     pub scope: Option<Box<Edition>>,
 }
 
+// 原始文字仍在 Unit.source；只有送译的拆词串和本地缺项提示需要另外保留。
+#[derive(Clone, PartialEq, Eq)]
+pub enum CodeReading {
+    Name { words: String, manual: bool },
+    Fields,
+    Calls,
+    Direct { words: String, note: String },
+}
+
+impl CodeReading {
+    pub fn label(&self, zh: bool) -> &'static str {
+        match self {
+            Self::Name { .. } | Self::Direct { .. } => tr(zh, "名称直译", "Name translation"),
+            Self::Fields => tr(zh, "字段释义", "Field meanings"),
+            Self::Calls => tr(zh, "操作释义", "Call meanings"),
+        }
+    }
+
+    pub fn manual(&self) -> bool {
+        matches!(self, Self::Name { manual: true, .. })
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Edition {
@@ -231,6 +254,12 @@ pub struct Edition {
     pub origin: String,
     #[serde(skip_serializing_if = "is_false")]
     pub from_ocr: bool,
+    // 入口资格与本次命中分开：纠正 OCR 可能让普通文本首次成为可辨的声明。
+    // 历史只读已落定的正文，不猜旧模式，也不保存另一份送译材料。
+    #[serde(skip)]
+    pub code_enabled: bool,
+    #[serde(skip)]
+    pub code: Option<CodeReading>,
     pub from: String,
     pub to: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]

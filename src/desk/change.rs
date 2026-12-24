@@ -15,6 +15,9 @@ pub struct Edit {
     pub retry: bool,
     pub use_new_scope: bool,
     pub merge_next: bool,
+    pub plain: bool,
+    // 保留菜单展示的拆词，确认时必须与新建请求的材料一致。
+    pub fixed_name: Option<String>,
 }
 
 #[derive(Clone)]
@@ -81,10 +84,17 @@ impl App {
     }
 
     pub fn revise(&mut self, c: &Context, id: &str, f: &Focus, edit: Edit) -> Outcome {
-        self.revise_inner(c, id, f, edit, false)
+        self.revise_inner(c, id, f, edit, None)
     }
 
-    fn revise_inner(&mut self, c: &Context, id: &str, f: &Focus, edit: Edit, confirmed: bool) -> Outcome {
+    fn revise_inner(
+        &mut self,
+        c: &Context,
+        id: &str,
+        f: &Focus,
+        edit: Edit,
+        confirmed: Option<(&str, &str)>,
+    ) -> Outcome {
         let (doc, base) = self.focused(f)?;
         let zh = self.settings.zh;
         if edit.retry {
@@ -108,6 +118,21 @@ impl App {
         })?;
         engine::validate(&p, &self.settings)?;
         let same = p.origin == scope.origin;
+        let same_provider = same && p.id == scope.owner;
+        if confirmed.is_some_and(|(owner, origin)| owner != p.id || origin != p.origin) {
+            return Err(tr(zh, "接收方已改变，未发送。", "Recipient changed. Nothing sent.").into());
+        }
+        if edit.plain || edit.fixed_name.is_some() {
+            if !same_provider || f.section.is_some() || !base.complete() {
+                return Err(self.expired());
+            }
+            if edit.plain && base.code.as_ref().is_none_or(|m| m.manual()) {
+                return Err(self.expired());
+            }
+            if edit.fixed_name.is_some() && pipeline::fixed_name(base) != edit.fixed_name {
+                return Err(self.expired());
+            }
+        }
         if let Some((link, _)) = &edit.resume {
             let valid = self.book.reading.as_ref().is_some_and(|r| {
                 r.session == link.session && r.origin == p.origin && same
@@ -182,7 +207,7 @@ impl App {
             pipeline::prepare(if f.section.is_some() { raw.trim() } else { &raw }, mark, p.index())
         };
         let title = f.section.map_or_else(|| p.name.clone(), |i| format!("§{} · {}", i + 1, p.name));
-        let proposal = Edition {
+        let mut proposal = Edition {
             title,
             owner: p.id.clone(),
             provider_name: p.name.clone(),
@@ -223,23 +248,48 @@ impl App {
             ..Edition::default()
         };
 
-        if !confirmed
-            && (!self.book.ok(&p)
+        if let Some(words) = &edit.fixed_name {
+            if pipeline::enable_fixed_name(&mut proposal).as_ref() != Some(words) {
+                return Err(self.expired());
+            }
+        } else if edit.retry && edit.provider.is_none() && base.code.is_some() {
+            proposal.code_enabled = base.code_enabled;
+            proposal.code = base.code.clone();
+        } else if edit.plain {
+            // 本次不用释义；下次纠正原文时再根据新文字识别。
+            proposal.code_enabled = base.code_enabled;
+        } else if base.code_enabled
+            && f.section.is_none()
+            && same_provider
+            && edit.text.is_some()
+            && edit.tone.as_deref().is_none_or(str::is_empty)
+            && edit.references.is_none()
+            && !edit.strip_extras
+        {
+            proposal.code_enabled = true;
+            pipeline::detect_code(&mut proposal, &p);
+        }
+
+        if confirmed.is_none()
+            && (edit.fixed_name.is_some()
+                || !self.book.ok(&p)
                 || (!same && edit.provider.is_none())
                 || !host::connected(c, std::slice::from_ref(&p)))
         {
-            let mut parts = vec![p.site.clone(), raw];
+            let mut parts = vec![p.site.clone(), edit.fixed_name.clone().unwrap_or(raw)];
             parts.extend(proposal.references);
             parts.extend(proposal.terms.iter().map(|t| format!("{} → {} {}", t.source, t.target, t.note)));
             let label = p.site.clone();
             let focus = f.clone();
-            let yes = Action::new(
-                tr(zh, "同意使用此来源并翻译", "Allow and translate"),
-                move |app, c, id| {
-                    app.permit(c, std::slice::from_ref(&p))?;
-                    app.revise_inner(c, id, &focus, edit.clone(), true)
-                },
-            );
+            let confirm_label = if edit.fixed_name.is_some() {
+                tr(zh, "同意仅发送以上拆词并翻译", "Allow and translate only these words")
+            } else {
+                tr(zh, "同意使用此来源并翻译", "Allow and translate")
+            };
+            let (owner, origin) = (p.id, p.origin);
+            let yes = Action::new(confirm_label, move |app, c, id| {
+                app.revise_inner(c, id, &focus, edit.clone(), Some((&owner, &origin)))
+            });
             let focus = f.clone();
             let back = Action::new(tr(zh, "返回", "Back"), move |app, _, id| app.repaint(id, &focus));
             self.replace(
@@ -262,6 +312,10 @@ impl App {
             basis_changed: basis.changed || basis.unavailable,
             session: self.book.reading.as_ref().map(|r| r.session.clone()),
         };
+        if confirmed.is_some() {
+            // 先核对版本、接收方和拆词，再授予文字与联网权限。
+            self.permit(c, std::slice::from_ref(&p))?;
+        }
         let status = tr(zh, "正在重译 · 保留原版本", "Revising · Original kept");
         let row = Row::new(status, format!("{status} · {}", proposal.title)).loading(&job.raw, "").id(id);
         if self.replace(row) {
@@ -505,12 +559,16 @@ impl App {
                 ..Unit::default()
             };
             basis.units.splice(i..i + count, [replacement]);
+            basis.code = None;
+            basis.code_enabled = false;
             basis.title = proposal.title;
             basis.range = Some(i);
             basis.applied_section = None;
             proposal = basis;
         }
         if edit.resume.is_none()
+            && base.code.is_none()
+            && proposal.code.is_none()
             && !edit.use_new_scope
             && edit.references.is_none()
             && edit.term.is_none()
