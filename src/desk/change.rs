@@ -255,6 +255,13 @@ impl App {
         } else if edit.retry && edit.provider.is_none() && base.code.is_some() {
             proposal.code_enabled = base.code_enabled;
             proposal.code = base.code.clone();
+        } else if edit.retry
+            || (f.section.is_none()
+                && edit.provider.is_some()
+                && matches!(&base.code, Some(CodeReading::Name { manual: false, .. })))
+        {
+            // 换源或恢复待译任务时仍按原文拆词，不把普通重译扩展成整段代码解读。
+            pipeline::detect_code(&mut proposal, &p, false);
         } else if edit.plain {
             // 本次不用释义；下次纠正原文时再根据新文字识别。
             proposal.code_enabled = base.code_enabled;
@@ -266,8 +273,7 @@ impl App {
             && edit.references.is_none()
             && !edit.strip_extras
         {
-            proposal.code_enabled = true;
-            pipeline::detect_code(&mut proposal, &p);
+            pipeline::detect_code(&mut proposal, &p, true);
         }
 
         if confirmed.is_none()

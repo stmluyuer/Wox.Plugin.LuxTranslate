@@ -122,8 +122,7 @@ pub fn prepare(text: &str, at: Option<usize>, batch: bool) -> Vec<Unit> {
 }
 
 fn code_eligible(e: &Edition) -> bool {
-    e.from_ocr
-        && matches!(e.from.as_str(), "en" | "auto")
+    matches!(e.from.as_str(), "en" | "auto")
         && e.to == "zh"
         && e.task == "translate"
         && !e.continuous
@@ -151,25 +150,35 @@ fn code_unit(e: &Edition) -> Option<usize> {
     Some(i)
 }
 
-// 非连读的同次截图各来源共用原文和切段；词表等上下文是否生效仍由每个来源独立决定。
-pub fn detect_codes(drafts: &mut [Edition], sources: &[Source]) {
+// 同次查询只拆一次名称。只有截图阅读允许把整段声明或调用改译为释义。
+pub fn detect_codes(drafts: &mut [Edition], sources: &[Source], allow_blocks: bool) {
     let detected = drafts.iter().find(|e| code_eligible(e)).and_then(|e| {
-        let unit = &e.units[code_unit(e)?];
-        if unit.fixed || protect(&unit.source).text != unit.source {
-            return None;
-        }
-        code::detect(&unit.source)
+        let i = code_unit(e)?;
+        let unit = &e.units[i];
+        let kind = if unit.fixed {
+            // 只有独立的下划线名称可以自动送译，完整调用、围栏和路径继续保留。
+            Detected::Name(code::snake_name(&unit.source)?)
+        } else if e.from_ocr && allow_blocks {
+            if protect(&unit.source).text != unit.source {
+                return None;
+            }
+            code::detect(&unit.source)?
+        } else {
+            Detected::Name(code::name(&unit.source, e.from_ocr)?)
+        };
+        Some((i, kind))
     });
     for (e, p) in drafts.iter_mut().zip(sources) {
         e.code_enabled = code_eligible(e);
         if !e.code_enabled {
             continue;
         }
-        e.code = match &detected {
-            Some(Detected::Name(words)) => Some(CodeReading::Name { words: words.clone(), manual: false }),
-            Some(Detected::Fields(_)) if p.general() => Some(CodeReading::Fields),
-            Some(Detected::Calls(_)) if p.general() => Some(CodeReading::Calls),
-            Some(Detected::Fields(Some(part)) | Detected::Calls(Some(part))) if p.provider == "microsoft" => {
+        let Some((i, kind)) = &detected else { continue };
+        e.code = match kind {
+            Detected::Name(words) => Some(name_request(&mut e.units[*i], words, false)),
+            Detected::Fields(_) if p.general() => Some(CodeReading::Fields),
+            Detected::Calls(_) if p.general() => Some(CodeReading::Calls),
+            Detected::Fields(Some(part)) | Detected::Calls(Some(part)) if p.provider == "microsoft" => {
                 Some(CodeReading::Direct { words: part.text.clone(), note: part.note.clone() })
             }
             _ => None,
@@ -177,8 +186,8 @@ pub fn detect_codes(drafts: &mut [Edition], sources: &[Source]) {
     }
 }
 
-pub fn detect_code(e: &mut Edition, p: &Source) {
-    detect_codes(std::slice::from_mut(e), std::slice::from_ref(p));
+pub fn detect_code(e: &mut Edition, p: &Source, allow_blocks: bool) {
+    detect_codes(std::slice::from_mut(e), std::slice::from_ref(p), allow_blocks);
 }
 
 fn fixed_material(e: &Edition) -> Option<(usize, String)> {
@@ -194,18 +203,21 @@ pub fn fixed_name(e: &Edition) -> Option<String> {
     fixed_material(e).map(|(_, words)| words)
 }
 
-// 只有用户主动选择的候选可把原样保留的名称变成待译段；原版本和原始拼写不动。
+fn name_request(unit: &mut Unit, words: &str, manual: bool) -> CodeReading {
+    unit.fixed = false;
+    unit.pending = true;
+    unit.text.clear();
+    CodeReading::Name { words: words.to_owned(), manual }
+}
+
+// 完整调用等仍由用户主动选择，只修改候选，不改原版本和原始拼写。
 pub fn enable_fixed_name(e: &mut Edition) -> Option<String> {
     if !code_eligible(e) {
         return None;
     }
     let (index, words) = fixed_material(e)?;
-    let unit = &mut e.units[index];
-    unit.fixed = false;
-    unit.pending = true;
-    unit.text.clear();
     e.code_enabled = true;
-    e.code = Some(CodeReading::Name { words: words.clone(), manual: true });
+    e.code = Some(name_request(&mut e.units[index], &words, true));
     Some(words)
 }
 

@@ -381,14 +381,13 @@ impl App {
         } else {
             &s.ocr_display
         };
-        if input.origin == "ocr"
+        // /text 选词快捷键归入 input；原生选区则是 selection。
+        if matches!(input.origin.as_str(), "input" | "selection" | "ocr")
             && matches!(input.mode.as_str(), "" | "single")
-            && !self.typing_ocr
-            && display != "copy"
             && lane.is_none()
             && !paused
         {
-            pipeline::detect_codes(&mut drafts, &sources);
+            pipeline::detect_codes(&mut drafts, &sources, display != "copy" && !self.typing_ocr);
         }
         Ok(Plan {
             display: display.to_owned(),
@@ -500,7 +499,7 @@ impl App {
             next.sources = vec![p.clone()];
             next.drafts = vec![pipeline::plan(&next.input, &self.settings, p, &[], None)];
             if plan.drafts.iter().any(|e| e.code_enabled) {
-                pipeline::detect_code(&mut next.drafts[0], p);
+                pipeline::detect_code(&mut next.drafts[0], p, next.display != "copy" && !self.typing_ocr);
             }
         }
         if next.sources.len() > 1 {
@@ -519,13 +518,18 @@ impl App {
             }
             let eligible = next.eligible();
             if !eligible.is_empty() {
-                self.permit(c, &eligible)?;
+                if !next.keeps_name() {
+                    self.permit(c, &eligible)?;
+                }
                 self.confirmed = Some(Box::new(next));
             }
             WoxApi.refresh_query(c, RefreshQueryParam::default().preserve_selected_index(true));
             return Ok(());
         }
-        self.permit(c, &next.sources)?;
+        // 选区或复制动作也可能要求确认；仅展示原样保留的名称不需要授权翻译源。
+        if !next.keeps_name() {
+            self.permit(c, &next.sources)?;
+        }
         self.begin(c, next, Some(id))
     }
 }

@@ -34,27 +34,59 @@ fn uncertain(name: &str) -> bool {
     re!(r"^[0-9]|[0-9][a-z]").is_match(name)
 }
 
-// 只给原样保留的单名提供主动操作；不从成员访问、参数或代码块里捞名称。
-pub(crate) fn fixed_name(source: &str) -> Option<String> {
-    let name = source.strip_suffix("()").unwrap_or(source);
-    if (name == source && !name.contains('_'))
-        || !re!(r"^_?[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*$").is_match(name)
-    {
+fn split_name(name: &str) -> Option<String> {
+    if !re!(r"^_?[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*$").is_match(name) {
         return None;
     }
     let phrase = words(name);
     phrase.contains(' ').then_some(phrase)
 }
 
+// 只给原样保留的单名提供主动操作；不从成员访问、参数或代码块里捞名称。
+pub(crate) fn fixed_name(source: &str) -> Option<String> {
+    let name = source.strip_suffix("()").unwrap_or(source);
+    if name == source && !name.contains('_') {
+        return None;
+    }
+    split_name(name)
+}
+
 fn action(phrase: &str) -> bool {
     re!(r"^(?:Get|Set|Is|Has|Can|Should|Try|Find|Read|Write|Load|Save|Create|Build|Add|Remove|Delete|Clear|Reset|Update|Check|Show|Hide|Enable|Disable|Start|Stop|Run|Move|Draw|Render|Calculate|Compute|Convert|Parse|Format|Send|Receive|Handle|On) ").is_match(phrase)
 }
 
-fn name(source: &str) -> Option<String> {
-    let parts = re!(r"^(_?[A-Za-z][A-Za-z0-9_]*)(?: *[(（][ )）,，;；。]*)?$")
-        .captures(source)?;
-    let phrase = words(&parts[1]);
-    (action(&phrase) && !uncertain(&parts[1])).then_some(phrase)
+// OCR 可能把一侧引号读成圆点。手输和选词不移除这些字符。
+fn trim_ocr(source: &str) -> &str {
+    source.trim_matches([
+        ' ', '　', '"', '\'', '“', '”', '‘', '’', '＂', '＇', '「', '」', '『', '』',
+        '•', '·', '●', '∙', '‧', '▪', '。', '，', ',', ';', '；',
+    ])
+}
+
+pub(crate) fn snake_name(source: &str) -> Option<String> {
+    // 完整的 get_value() 仍是调用，不能借拆词解除原样保护。
+    if !source.contains('_') || source.contains('(') {
+        return None;
+    }
+    let key = trim_ocr(source);
+    if uncertain(key) {
+        return None;
+    }
+    fixed_name(key)
+}
+
+pub(crate) fn name(source: &str, ocr: bool) -> Option<String> {
+    let key = if ocr {
+        let body = trim_ocr(source);
+        re!(r" *[(（][ )）,，;；。]*$").find(body).map_or(body, |m| &body[..m.start()])
+    } else {
+        source
+    };
+    // 有些专名与普通类型名的词界完全相同，只排除独立出现的常见误判。
+    if uncertain(key) || matches!(key, "OpenAI" | "GitHub" | "iPhone" | "NewGamePlus" | "PlayStation") {
+        return None;
+    }
+    split_name(key)
 }
 
 fn fields(lines: &[&str]) -> Option<Detected> {
@@ -199,7 +231,7 @@ fn calls(lines: &[&str]) -> Option<Detected> {
 }
 
 pub(crate) fn detect(source: &str) -> Option<Detected> {
-    if let Some(phrase) = name(source) {
+    if let Some(phrase) = name(source, true) {
         return Some(Detected::Name(phrase));
     }
     let lines: Vec<_> = source.split_inclusive(['\r', '\n', ';', '；'])
