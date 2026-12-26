@@ -57,7 +57,6 @@ fn restore(app: &mut App, token: &str) -> Result<Focus, String> {
     let (ticket, entry, version) = resolve(app, token).ok_or_else(|| expired(app.settings.zh))?;
     let focus = Focus::new(entry, version, ticket.section);
     let original = entry.clone();
-    app.book.cancel_capture();
     app.book.current = Some(original);
     Ok(focus)
 }
@@ -93,9 +92,13 @@ impl Confirmation {
             Edit {
                 provider: Some(provider.to_owned()),
                 references: Some(vec![reference.to_owned()]),
+                strip_extras: true,
                 ..Edit::default()
             },
-        )
+        )?;
+        // 接收方缺密钥等同步错误仍留在确认页，修正选择即可，无需重新截图。
+        app.book.cancel_capture();
+        Ok(())
     }
 }
 
@@ -222,6 +225,7 @@ impl App {
             t("取消，回到原译", "Cancel · back to original"),
             move |app, c, _| {
                 let focus = restore(app, &token)?;
+                app.book.cancel_capture();
                 app.go(c, &format!("/entry {}", focus.entry));
                 Ok(())
             },

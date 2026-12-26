@@ -90,8 +90,8 @@ pub fn value<'a>(values: &'a Values, key: &str) -> &'a str {
 
 pub enum Surface {
     Empty,
-    Card(String),
-    Loading { source: String, partial: String, previous: Option<view::Previous> },
+    Card { text: Rc<str>, page: usize },
+    Loading(view::Loading),
     Panel(Box<native::Panel>, Box<native::State>),
     Image(String),
 }
@@ -129,11 +129,13 @@ impl Row {
         self
     }
     pub fn body(mut self, body: impl Into<String>) -> Self {
-        self.surface = Surface::Card(body.into());
+        self.surface = Surface::Card { text: Rc::from(body.into()), page: 0 };
         self
     }
     pub fn loading(mut self, source: &str, partial: &str) -> Self {
-        self.surface = Surface::Loading { source: source.into(), partial: partial.into(), previous: None };
+        self.surface = Surface::Loading(view::Loading {
+            source: view::brief(source, 140), partial: partial.into(), ..Default::default()
+        });
         self
     }
     pub fn revising(mut self, zh: bool, previous: view::Previous, partial: &str) -> Self {
@@ -143,7 +145,9 @@ impl Row {
             host::copy(c, &text);
             Ok(())
         }));
-        self.surface = Surface::Loading { source: String::new(), partial: partial.into(), previous: Some(previous) };
+        self.surface = Surface::Loading(view::Loading {
+            partial: partial.into(), previous: Some(previous), ..Default::default()
+        });
         self
     }
     pub fn score(mut self, n: i64) -> Self {
@@ -163,16 +167,14 @@ impl Row {
     }
     pub(crate) fn preview(&mut self, zh: bool) -> WoxPreview {
         let mut labels: Vec<_> = self.buttons().map(|a| a.label.clone()).collect();
-        if matches!(self.surface, Surface::Card(_)) {
+        if matches!(self.surface, Surface::Card { .. }) {
             labels.truncate(self.card_buttons.unwrap_or(if labels.len() > 1 { 2 } else { 0 }));
         }
         let tree = match &mut self.surface {
             Surface::Empty => return WoxPreview::default(),
             Surface::Image(path) => return WoxPreview::image_raw(format!("absolute:{path}")),
-            Surface::Loading { source, partial, previous } => {
-                view::loading(zh, &self.sub, source, partial, previous.as_ref(), &labels)
-            }
-            Surface::Card(text) => view::card(&self.doc, zh, &self.title, &self.sub, text, &labels),
+            Surface::Loading(state) => view::loading(state, zh, &self.sub, &labels),
+            Surface::Card { text, page } => view::card(*page, zh, &self.title, &self.sub, text, &labels),
             Surface::Panel(model, state) => state.render(model),
         };
         WoxApi.wox_view_preview(self.doc.clone(), tree.to_string(), |c, _, row, doc, ev| {
@@ -264,6 +266,17 @@ impl App {
             *current = row;
             return true;
         }
+        // 读到第二页以后才收到终态，不把人送回第一屏。只有正在读的译文延续页码，
+        // 不能把旧译的页码搬到新候选、错误页或确认页上。
+        if let Surface::Loading(loading) = &current.surface {
+            if loading.page > 0 {
+                if let Surface::Panel(panel, state) = &mut row.surface {
+                    if !panel.retry && panel.text.starts_with(view::chunks(&loading.partial)[0]) {
+                        state.open_page(panel, loading.page);
+                    }
+                }
+            }
+        }
         // 后台截图可能已在 /last 重新展示，动作和预览要绑定当前结果页。
         let r = row.bind(&self.ctx, self.settings.zh);
         let patch = UpdatableResult::new(r.id)
@@ -289,12 +302,56 @@ impl App {
             }
         }
     }
+    // 只有正文行占用等待提示；查词排队不能覆盖正在阅读的译文，也不能使行内操作失效。
+    pub(crate) fn queue_status(&mut self, id: &str, doc: &str, waiting: bool) {
+        let Some(row) = self.rows.get_mut(id).filter(|r| r.doc == doc) else { return };
+        let Surface::Loading(state) = &mut row.surface else { return };
+        let zh = self.settings.zh;
+        if waiting {
+            let provider = row.sub.split_once(" · ").map_or(row.sub.as_str(), |s| s.1);
+            let sub = format!("{} · {provider}", tr(zh, "等待空位 · 尚未发送", "Queued · Not sent yet"));
+            let title = tr(zh, "排队中…", "Queued…");
+            state.before_queue = Some((
+                std::mem::replace(&mut row.title, title.into()),
+                std::mem::replace(&mut row.sub, sub),
+            ));
+        } else if let Some((title, sub)) = state.before_queue.take() {
+            row.title = title;
+            row.sub = sub;
+        } else {
+            return;
+        }
+        if row.binding.is_some() {
+            let patch = UpdatableResult::new(id)
+                .with_title(view::literal(&row.title))
+                .with_subtitle(view::literal(&row.sub))
+                .with_preview(row.preview(zh));
+            if !WoxApi.update_result(&self.ctx, patch) {
+                wox_plugin::callback::release_wox_view_event(&row.doc);
+                self.rows.remove(id);
+            }
+        }
+    }
     fn view_event(&mut self, c: &Context, id: &str, doc: &str, ev: WoxViewPreviewEvent) -> Outcome {
         let Some(row) = self.rows.get_mut(id).filter(|r| r.doc == doc) else {
             return Ok(());
         };
         let effect = match &mut row.surface {
             Surface::Panel(p, state) => state.event(p, &ev.handler, &ev.event_type, &ev.key, &ev.args),
+            Surface::Card { text, page } if ev.event_type.is_empty()
+                && matches!(ev.handler.as_str(), "cardPrev" | "cardNext") =>
+            {
+                *page = if ev.handler == "cardPrev" {
+                    page.saturating_sub(1)
+                } else {
+                    (*page + 1).min(view::chunks(text).len() - 1)
+                };
+                native::Effect::Redraw
+            }
+            Surface::Loading(state) if ev.event_type.is_empty() && !ev.handler.starts_with("act") =>
+            {
+                if state.press(&ev.handler) { native::Effect::Redraw } else { native::Effect::None }
+            }
             _ => {
                 if !ev.event_type.is_empty() {
                     return Ok(());

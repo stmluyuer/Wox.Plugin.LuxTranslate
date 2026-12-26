@@ -43,8 +43,24 @@ fn endpoint(p: &Source) -> Result<Url, &'static str> {
     {
         return Err(invalid);
     }
-    let route = if p.provider == "claude" { "messages" } else { "chat/completions" };
-    url.set_path(&format!("{}/{}", url.path().trim_end_matches('/'), route));
+    let claude = p.provider == "claude";
+    let route = if claude { "/messages" } else { "/chat/completions" };
+    let path = url.path().trim_end_matches('/');
+    // 设置里常见的是文档里的完整端点，不能再拼第二遍。代理的版本、前缀和查询参数原样保留。
+    let path = if path.ends_with(route) {
+        path.to_owned()
+    } else if path.ends_with("/v1/responses") || path.ends_with("/chat/completions")
+        || path.ends_with("/v1/messages")
+    {
+        return Err("Endpoint does not match the selected protocol. / 端点与所选协议不匹配。");
+    } else if path.is_empty() && matches!((url.host_str(), claude),
+        (Some("api.openai.com"), false) | (Some("api.anthropic.com"), true))
+    {
+        format!("/v1{route}")
+    } else {
+        format!("{path}{route}")
+    };
+    url.set_path(&path);
     Ok(url)
 }
 

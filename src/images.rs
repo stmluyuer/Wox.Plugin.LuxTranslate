@@ -4,6 +4,7 @@ use crate::{
     engine, host,
     runtime::Single,
     ui::{choice, languages, value, Action, Outcome, Row, Surface, Values},
+    view::Previous,
     App,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -116,30 +117,13 @@ fn recipient(p: &Source, settings: &Settings) -> Option<Recipient> {
     Some(Recipient { id: p.id.clone(), origin: p.origin.clone(), label })
 }
 
-struct Translation {
-    label: String,
-    text: String,
-}
-
-// 预览预算不能截断复制内容，也不能让重试片段挤掉上一次译文。
-fn preview(text: &str, budget: usize) -> String {
-    let mut used = 0;
-    for (offset, ch) in text.char_indices() {
-        used += ch.len_utf16();
-        if used > budget {
-            return format!("{}…", &text[..offset]);
-        }
-    }
-    text.to_owned()
-}
-
 #[derive(Clone)]
 pub struct ImageJob {
     path: String,
     options: Rc<Vec<Recipient>>,
     selected: usize,
     language: String,
-    previous: Option<Rc<Translation>>,
+    previous: Option<Previous>,
 }
 
 impl ImageJob {
@@ -182,12 +166,12 @@ struct ImageResult {
     path: String,
     title: String,
     subtitle: String,
-    body: String,
+    body: Rc<str>,
     actions: Vec<Action>,
 }
 
 impl ImageResult {
-    fn show(self: &Rc<Self>, app: &mut App, id: &str, original: bool) {
+    fn show(self: &Rc<Self>, app: &mut App, id: &str, original: bool, page: usize) {
         let zh = app.settings.zh;
         let toggle = if original {
             tr(zh, "查看译文", "View translation")
@@ -197,12 +181,16 @@ impl ImageResult {
         let next = self.clone();
         let mut actions = self.actions.clone();
         actions.push(Action::new(toggle, move |app, _, id| {
-            next.show(app, id, !original);
+            let at = match app.rows.get(id).map(|row| &row.surface) {
+                Some(Surface::Card { page, .. }) => *page,
+                _ => page,
+            };
+            next.show(app, id, !original, at);
             Ok(())
         }));
-        let mut row = Row::new(&self.title, &self.subtitle).id(id).actions(actions);
+        let mut row = Row::new(&self.title, &self.subtitle).id(id).actions(actions).card_buttons(3);
         row.surface =
-            if original { Surface::Image(self.path.clone()) } else { Surface::Card(self.body.clone()) };
+            if original { Surface::Image(self.path.clone()) } else { Surface::Card { text: self.body.clone(), page } };
         app.replace(row);
     }
 }
@@ -269,8 +257,13 @@ impl App {
         job.language = language.into();
 
         // 行换代同时使旧表单失效。推送失败意味着已失去本次交互，不读取、不发送。
-        let loading =
-            Row::new(tr(zh, "正在翻译图片…", "Translating image…"), job.label(zh)).id(id).loading("", "");
+        let row = Row::new(tr(zh, "正在翻译图片…", "Translating image…"), job.label(zh)).id(id);
+        let loading = if let Some(mut previous) = job.previous.clone() {
+            previous.label = format!("{} · {}", tr(zh, "重译前", "Previous translation"), previous.label);
+            row.revising(zh, previous, "")
+        } else {
+            row.loading("", "")
+        };
         if !self.replace(loading) {
             return Ok(());
         }
@@ -304,7 +297,7 @@ impl App {
             image: Some(read_image(c, &job.path, settings.zh)?),
             ..Request::default()
         };
-        self.start_single(c, id, provider, request, Single::Image(job.clone()))
+        self.start_single(c, id, provider, request, Single::Image(job.clone()), None)
     }
 
     pub fn image_done(
@@ -321,9 +314,18 @@ impl App {
         let (title, body) = match result {
             Ok(text) if !text.trim().is_empty() => {
                 let title = crate::view::brief(&text, 170);
-                let body = preview(&text, 10_000);
+                let mut body = text.clone();
                 actions.push(Action::copy(tr(zh, "复制译文", "Copy translation"), &text));
-                job.previous = Some(Rc::new(Translation { label: subtitle.clone(), text }));
+                if let Some(old) = job.previous.take() {
+                    if old.text.as_ref() == text {
+                        body.push_str(tr(zh, "\n\n与上次译文相同", "\n\nSame as the previous translation"));
+                    } else {
+                        let label = tr(zh, "重译前", "Previous translation");
+                        body.push_str(&format!("\n\n{label} · {}\n{}", old.label, old.text));
+                        actions.push(Action::copy(tr(zh, "复制上次译文", "Copy previous translation"), &*old.text));
+                    }
+                }
+                job.previous = Some(Previous { label: subtitle.clone(), text: text.into() });
                 actions.push(job.form(zh));
                 (title, body)
             }
@@ -336,12 +338,11 @@ impl App {
                         .into(),
                 );
                 actions.push(job.form(zh));
-                let budget = if !partial.is_empty() && job.previous.is_some() { 5_000 } else { 10_000 };
                 if !partial.is_empty() {
                     lines.push(format!(
                         "{}\n{}",
                         tr(zh, "本次未完成", "Incomplete"),
-                        preview(partial, budget)
+                        partial
                     ));
                     actions.push(Action::copy(tr(zh, "复制已译部分", "Copy partial translation"), partial));
                 }
@@ -350,11 +351,11 @@ impl App {
                         "{} · {}\n{}",
                         tr(zh, "上次译文", "Previous translation"),
                         previous.label,
-                        preview(&previous.text, budget)
+                        previous.text
                     ));
                     actions.push(Action::copy(
                         tr(zh, "复制上次译文", "Copy previous translation"),
-                        &previous.text,
+                        &*previous.text,
                     ));
                 }
                 let title = if partial.is_empty() {
@@ -365,6 +366,6 @@ impl App {
                 (title.to_owned(), lines.join("\n\n"))
             }
         };
-        Rc::new(ImageResult { path: job.path, title, subtitle, body, actions }).show(self, id, false);
+        Rc::new(ImageResult { path: job.path, title, subtitle, body: body.into(), actions }).show(self, id, false, 0);
     }
 }

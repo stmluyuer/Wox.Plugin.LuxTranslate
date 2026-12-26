@@ -18,7 +18,7 @@ mod ui;
 mod view;
 
 use domain::*;
-use runtime::{Batch, Capture, Pending, Work};
+use runtime::{Batches, Capture, Pending, Work};
 use settings::Catalog;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -34,8 +34,9 @@ struct App {
     ctx: Context,
     query: Query,
     trigger: String,
-    confirmed: Option<Box<runtime::Plan>>,
+    confirmed: Option<(Box<runtime::Plan>, Vec<host::Once>)>,
     epoch: u64,
+    list_offset: usize,
     rows: HashMap<String, Row>,
     pending: HashMap<String, Pending>,
     queue: VecDeque<Work>,
@@ -43,7 +44,7 @@ struct App {
     refinements: Vec<QueryRefinement>,
     // 彩云的 JWT 和到期毫秒时间戳。只在本次运行中复用，不写入设置。
     caiyun: Option<(String, u64)>,
-    batch: Option<Batch>,
+    batches: Batches,
     candidates: VecDeque<std::rc::Rc<desk::Candidate>>,
     capture: Option<Capture>,
     typing_ocr: bool,
@@ -79,9 +80,18 @@ impl WoxPlugin for LuxTranslate {
                 app.data_notice = reason;
             }
         });
-        api.on_setting_changed(ctx, |_, _, key, _| {
+        api.on_setting_changed(ctx, |_, _, key, value| {
             if key.starts_with("lux3_") {
-                with_app(|app| app.catalog.invalidate());
+                with_app(|app| {
+                    app.catalog.invalidate();
+                    // 只有关闭开关时才清空最近记录，旧截图晚到不能清掉后来打开开关后产生的新译文。
+                    if key == "lux3_remember_recent" && value == "false" {
+                        app.settings.remember = false;
+                        app.book.recent.clear();
+                        app.batches.forget_recent();
+                        app.prune_candidates();
+                    }
+                });
             }
         });
         api.on_get_dynamic_setting(ctx, |c, _, key| {

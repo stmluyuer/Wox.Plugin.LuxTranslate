@@ -13,10 +13,30 @@ pub fn hex(value: &str, n: usize) -> bool {
 
 pub fn document_route(route: &str) -> bool {
     let mut it = route.split(' ');
-    matches!(it.next(), Some("/entry" | "/sections"))
+    let page = it.next();
+    matches!(page, Some("/entry" | "/sections"))
         && it.next().is_some_and(|id| hex(id, 12))
-        && it.next().is_none_or(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && it.next().is_none_or(|n| {
+            if page == Some("/entry") { hex(n, 12) }
+            else { !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) }
+        })
+        && it.next().is_none_or(|id| page == Some("/sections") && hex(id, 12))
         && it.next().is_none()
+}
+
+// 多打的分隔空格不能把 /once、未知命令或旧配置命令变成要外发的正文。
+// 普通段落则保留原来的缩进，尤其不能在判断缩进代码前把它抹掉。
+fn command_start(raw: &str) -> &str {
+    // 粘贴的命令可能带空行、不换行空格或 BOM。不能让 /once 静默变成连读正文。
+    let start = raw.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    let indentation = raw[..raw.len() - start.len()].rsplit(['\r', '\n']).next().unwrap_or("");
+    if (start.starts_with('/') || start.starts_with("--"))
+        && !(start.starts_with("//") && (indentation.starts_with("    ") || indentation.starts_with('\t')))
+    {
+        start
+    } else {
+        raw
+    }
 }
 
 pub fn parse(q: &Query) -> Input {
@@ -32,6 +52,7 @@ pub fn parse(q: &Query) -> Input {
         }
         raw = route;
     }
+    raw = command_start(raw);
     let legacy = raw.split_once(' ');
     if legacy.is_some_and(|(prefix, n)| {
         (prefix == "/截图" || prefix.eq_ignore_ascii_case("/screen"))
@@ -41,22 +62,13 @@ pub fn parse(q: &Query) -> Input {
         input.page = "home".into();
         return input;
     }
-    if matches!(
-        raw.split(|c: char| c.is_whitespace() || c == '=').next().unwrap_or("").to_ascii_lowercase().as_str(),
-        "--refresh" | "--config"
-    ) {
-        input.page = "literal".into();
-        input.text = raw.into();
-        return input;
-    }
-
     // 仅剥离一个命令分隔符，字面模式下不能吃掉用户的缩进或把下一行当作命令。
     let mut literal = false;
     while let Some(after) = raw.strip_prefix('/') {
         let n = after.find(char::is_whitespace).unwrap_or(after.len());
         let token = &after[..n];
         let rest = &after[n..];
-        let rest = rest.strip_prefix("\r\n").or_else(|| rest.strip_prefix([' ', '\t', '\n'])).unwrap_or(rest);
+        let rest = rest.strip_prefix("\r\n").or_else(|| rest.strip_prefix(char::is_whitespace)).unwrap_or(rest);
         let cmd = token.to_ascii_lowercase();
         input.explicit = true;
         match cmd.as_str() {
@@ -104,7 +116,15 @@ pub fn parse(q: &Query) -> Input {
                 input.to = to.into();
             }
         }
-        raw = rest.trim_start();
+        raw = command_start(rest);
+    }
+    if !literal && matches!(
+        raw.split(|c: char| c.is_whitespace() || c == '=').next().unwrap_or("").to_ascii_lowercase().as_str(),
+        "--refresh" | "--config"
+    ) {
+        input.page = "literal".into();
+        input.text = raw.into();
+        return input;
     }
     input.text = if literal {
         raw

@@ -12,7 +12,47 @@ pub struct Capture {
     pub entry: String,
 }
 
+enum Approval<'a> {
+    Remember,
+    Once,
+    TextOnly(&'a str),
+}
+
+fn follows_reading(input: &Input) -> bool {
+    !matches!(input.mode.as_str(), "single" | "book" | "write")
+        && input.origin != "selection"
+        && (input.provider.is_empty() || input.mode == "read")
+        && input.from.is_empty() && input.to.is_empty()
+}
+
 impl App {
+    // 静默快捷键没有菜单：Wox 会直接执行唯一一行的默认操作。交互页只能转到前台，
+    // 否则 /cancel 的“确认取消”、/last 的“复制”或错误页的换源建议会被当作用户决定。
+    fn handoff(&self, c: &Context) {
+        if self.query.query_type != QueryType::Selection && self.query.search.trim().eq_ignore_ascii_case("/hide") {
+            WoxApi.hide_app(c);
+            return;
+        }
+        WoxApi.show_app(c);
+        if self.query.query_type == QueryType::Selection {
+            // 转交的是原生选区而非手输 /text，仍需确认且不能自动附带连读上下文。
+            let text = format!("{} /text {}", self.trigger, self.query.selection.text);
+            WoxApi.change_query(c, PlainQuery::input(text)
+                .with_context_data([("luxSelection".into(), "1".into())].into()));
+        } else {
+            self.go(c, &self.query.search);
+        }
+    }
+
+    fn interactive_page(&mut self) -> QueryResponse {
+        let label = tr(self.settings.zh, "在 Wox 中查看", "Open in Wox");
+        let action = Action::new(label, |app, cx, _| {
+            app.handoff(cx);
+            Ok(())
+        });
+        self.reply(vec![Row::new(label, "").actions(vec![action])], 0.0, Vec::new())
+    }
+
     pub fn query(&mut self, c: &Context, mut q: Query) -> Result<QueryResponse, String> {
         if q.session_id.is_empty() {
             q.session_id.clone_from(&c.session_id);
@@ -35,7 +75,11 @@ impl App {
         if key.is_some() && screen.is_none() {
             return Ok(QueryResponse::default());
         }
-        let input = screen.as_ref().map(|s| s.input.clone()).unwrap_or_else(|| commands::parse(&q));
+        let mut input = screen.as_ref().map(|s| s.input.clone()).unwrap_or_else(|| commands::parse(&q));
+        let selection = selection || q.context_data.contains_key("luxSelection") && q.search.starts_with("/text ");
+        if selection {
+            input.origin = "selection".into();
+        }
         let pid = screen.as_ref().map(|s| s.pid).unwrap_or(i64::from(q.env.active_window_pid));
 
         let same = q.session_id == self.query.session_id
@@ -57,9 +101,12 @@ impl App {
         if c.is_canceled() {
             return Ok(QueryResponse::default());
         }
+        if !same {
+            self.list_offset = 0;
+        }
         let stable = unchanged && self.timers.input_ready();
         // 多源确认只供同一份输入使用一次。
-        let confirmed = self.confirmed.take().filter(|plan| same && plan.input == input);
+        let confirmed = self.confirmed.take().filter(|(plan, _)| same && plan.input == input);
         self.unbind(c);
         self.ctx = Context::new(&q.session_id, &q.id);
         if !q.trigger_keyword.is_empty() && q.trigger_keyword != "*" {
@@ -74,10 +121,12 @@ impl App {
             self.capture = None;
             self.typing_ocr = input.origin == "ocr"
                 && input.attachment_key.is_empty()
-                && (input.page == "help" || self.typing_ocr);
+                && !silent
+                && (input.text.trim().is_empty() || self.typing_ocr && q.session_id == self.query.session_id);
         }
-        if input.page == "hide" || input.page == "last" {
-            if let Some(batch) = self.batch.as_mut().filter(|b| b.shot) {
+        // Esc 后原截图仍可条件复制；另开查询后即使剪贴板没变，也不再代替当前任务写入。
+        if screen.is_none() {
+            if let Some(batch) = &mut self.batches.shot {
                 batch.suppressed = true;
             }
         }
@@ -121,15 +170,18 @@ impl App {
         self.prune_candidates();
         let pick =
             input.provider.is_empty() && !silent && !selection && matches!(input.page.as_str(), "" | "home");
-        let original = s.visible.clone();
-        let filters = if pick {
-            let raw = self.catalog.refinements(c, &mut s, &q.refinements)?;
-            serde_json::from_value::<Vec<QueryRefinement>>(raw)
-                .map_err(|_| tr(zh, "来源筛选不可用", "Filter unavailable").to_owned())?
+        if !silent && q.session_id != self.query.session_id {
+            self.catalog.leave_filters();
+        }
+        let (filters, changed) = if pick {
+            let lane = self.book.reading.as_ref().filter(|_| follows_reading(&input));
+            let (raw, changed) = self.catalog.refinements(c, &mut s, &q.refinements, lane)?;
+            let filters = serde_json::from_value::<Vec<QueryRefinement>>(raw)
+                .map_err(|_| tr(zh, "来源筛选不可用", "Filter unavailable").to_owned())?;
+            (filters, changed)
         } else {
-            Vec::new()
+            (Vec::new(), false)
         };
-        let changed = original != s.visible;
         self.settings = s;
         self.query = q;
         if c.is_canceled() {
@@ -155,9 +207,6 @@ impl App {
             return Ok(self.reply(vec![row], 0.0, filters));
         }
 
-        if input.page == "last" && self.shot_id().is_some() {
-            return Ok(self.watch(filters));
-        }
         if silent && input.page == "literal" {
             let msg =
                 tr(zh, "未识别指令，未发送。请查看 /help。", "Unknown command. Nothing sent. See /help.");
@@ -170,8 +219,20 @@ impl App {
                 filters,
             ));
         }
+        if silent && !input.page.is_empty() {
+            return Ok(self.interactive_page());
+        }
+        if input.page == "last" && self.shot_id().is_some() {
+            return Ok(self.watch(filters));
+        }
         if !input.page.is_empty() {
             let mut rows = self.pages(c, &input)?;
+            if matches!(input.page.as_str(), "access" | "home") {
+                if let Some(issue) = &self.settings.model_issue {
+                    rows.push(Row::new(tr(zh, "自配模型不可用", "Custom models unavailable"), issue)
+                        .body(issue).score(75));
+                }
+            }
             if input.page == "hide" && !silent {
                 WoxApi.hide_app(c);
             }
@@ -215,9 +276,11 @@ impl App {
             return Ok(self.defer_typing(c, filters));
         }
 
-        // 已确认的多源筛选属于刚才那一次输入。RefreshQuery 后不能被当前连读来源接走。
-        let plan = match self.plan(input.clone(), pid, changed || confirmed.is_some(), silent) {
+        // 换源后可能先刷新、再补全输入或确认。不能在这些步骤中又切回旧连读来源。
+        let override_lane = pick && self.catalog.outside_reading();
+        let plan = match self.plan(input.clone(), pid, override_lane, silent) {
             Ok(plan) => plan,
+            Err(_) if silent => return Ok(self.interactive_page()),
             Err(message) => {
                 let mut actions =
                     vec![Action::go(tr(zh, "来源与发送范围", "Providers and sharing"), "/access")];
@@ -242,8 +305,10 @@ impl App {
                 return Ok(self.reply(vec![row], 0.36, filters));
             }
         };
-        let eligible = plan.eligible();
-        if eligible.is_empty() {
+        if plan.drafts.iter().all(|e| !e.error.is_empty()) {
+            if silent {
+                return Ok(self.interactive_page());
+            }
             let rows = plan
                 .drafts
                 .iter()
@@ -252,8 +317,13 @@ impl App {
                 .collect();
             return Ok(self.reply(rows, 0.38, filters));
         }
-        let granted = plan.keeps_name()
-            || (eligible.iter().all(|p| self.book.ok(p)) && host::connected(c, &eligible));
+        let recipients = plan.recipients();
+        let reviewed = confirmed.is_some();
+        let matching = confirmed.filter(|(old, _)| old.matches(&plan));
+        let approved = matching.is_some();
+        let once = matching.map(|(_, grants)| grants).unwrap_or_default();
+        let granted = recipients.iter().all(|p| self.book.ok(p) || once.iter().any(|g| g.covers(p)))
+            && host::connected(c, &recipients);
         let multi = plan.sources.len() > 1;
         if silent {
             let title = if !granted {
@@ -263,29 +333,22 @@ impl App {
             } else {
                 tr(zh, "翻译", "Translate")
             };
-            let label = plan.targets();
-            let search =
-                if selection { format!("/text {}", plan.input.text) } else { self.query.search.clone() };
+            let label = plan.targets(zh);
             let action = Action::new(title, move |app, cx, _| {
-                if multi || plan.display != "copy" || plan.start || plan.lane.is_some() {
-                    WoxApi.show_app(cx);
-                    app.go(cx, &search);
+                if !granted || selection || multi || plan.display != "copy" || plan.start || plan.lane.is_some() {
+                    app.handoff(cx);
                     return Ok(());
                 }
-                if !granted {
-                    return Err(tr(zh, "请先在 Wox 确认发送范围。", "Approve sharing in Wox first.").into());
-                }
-                app.begin(cx, plan.clone(), None)
+                app.begin(cx, plan.clone(), None, Vec::new())
             });
             return Ok(self.reply(vec![Row::new(title, label).actions(vec![action])], 0.0, filters));
         }
-        let approved = confirmed.as_ref().is_some_and(|old| old.matches(&plan));
         if !granted
             || (!approved
-                && (confirmed.is_some()
+                && (reviewed
                     || plan.start
                     || selection
-                    || (plan.display == "copy" && plan.input.origin != "ocr")))
+                    || (plan.display == "copy" && (plan.input.origin != "ocr" || self.typing_ocr))))
         {
             // 同一截图改筛选后要重新确认。旧任务仍可从 /last 跟进，
             // 但这次刷新不能再被当成订阅旧条目。
@@ -307,24 +370,20 @@ impl App {
         } else {
             0.0
         };
-        self.begin(c, plan, None)?;
+        self.begin(c, plan, None, once)?;
         // Wox 收尾时只保留 QueryResponse 中的行。请求启动也可能同步失败，按当前行生成首帧。
         let mut rows: Vec<_> = self.rows.drain().map(|(_, row)| row).collect();
         rows.sort_by_key(|row| std::cmp::Reverse(row.score));
         Ok(self.reply(rows, ratio, filters))
     }
 
-    fn plan(&self, input: Input, pid: i64, changed: bool, silent: bool) -> Result<Plan, String> {
+    fn plan(&self, input: Input, pid: i64, override_lane: bool, silent: bool) -> Result<Plan, String> {
         let s = &self.settings;
+        if let Some(issue) = s.filter_issue.as_ref().filter(|_| input.provider.is_empty()) {
+            return Err(issue.clone());
+        }
         let read = input.mode == "read";
-        let lane = self.book.reading.as_ref().filter(|_| {
-            !changed
-                && !matches!(input.mode.as_str(), "single" | "book" | "write")
-                && input.origin != "selection"
-                && (input.provider.is_empty() || read)
-                && input.from.is_empty()
-                && input.to.is_empty()
-        });
+        let lane = self.book.reading.as_ref().filter(|_| !override_lane && follows_reading(&input));
         let ids = if !input.provider.is_empty() {
             vec![input.provider.clone()]
         } else if let Some(r) = lane {
@@ -338,15 +397,18 @@ impl App {
             vec![s.default_id.clone()]
         };
         let mut sources = Vec::new();
+        let multi = ids.len() > 1;
         for id in ids {
-            let p = s.source(&id).ok_or_else(|| {
-                format!(
-                    "{} · {}",
-                    tr(s.zh, "翻译源不可用或已移除", "Provider unavailable"),
-                    crate::view::brief(&id, 70)
-                )
-            })?;
-            sources.push(p.clone());
+            if let Some(p) = s.source(&id) {
+                sources.push(p.clone());
+            } else {
+                let name = s.missing_label(&id);
+                if !multi {
+                    return Err(name);
+                }
+                // 只占所选的这一行，不替用户选择新接收方，也不阻塞其余有效来源。
+                sources.push(Source { id, name, ..Source::default() });
+            }
         }
         if read && (sources.len() != 1 || !sources[0].model()) {
             return Err(tr(s.zh, "连读需要单一模型来源", "Reading needs a single model").into());
@@ -360,10 +422,6 @@ impl App {
                 return Err(tr(s.zh, "查询已改变", "Query changed").into());
             }
             let mut e = pipeline::plan(&input, s, p, &terms, lane);
-            if let Err(reason) = engine::validate(p, s) {
-                // 仍占用原来的结果位置，但不索取该来源的许可，也不让它拦下其他已选项。
-                e.error = reason;
-            }
             if paused {
                 e.paused = true;
                 e.continuous = false;
@@ -389,6 +447,16 @@ impl App {
         {
             pipeline::detect_codes(&mut drafts, &sources, display != "copy" && !self.typing_ocr);
         }
+        // 拆词可将原先无需联网的单名变成待译文字。分段和拆词完成后才知道实际接收方。
+        for (e, p) in drafts.iter_mut().zip(&sources) {
+            if p.provider.is_empty() {
+                e.error = tr(s.zh, "Ctrl+F 可取消选择", "Deselect with Ctrl+F").into();
+            } else if !e.complete() {
+                if let Err(reason) = engine::validate(p, s) {
+                    e.error = reason;
+                }
+            }
+        }
         Ok(Plan {
             display: display.to_owned(),
             input,
@@ -403,11 +471,18 @@ impl App {
 
     fn confirm_row(&self, plan: Plan, grant: bool) -> Row {
         let zh = self.settings.zh;
-        let multi = plan.sources.len() > 1;
+        let local = plan.drafts.iter().all(|d| !d.error.is_empty() || d.complete());
+        let targets = plan.targets(zh);
+        let multi = !local && plan.sources.len() > 1;
+        let new_access = grant && plan.recipients().iter().any(|p| !self.book.ok(p));
         let title = if grant {
             tr(zh, "确认文字发送范围", "Review text sharing")
         } else if plan.start {
-            tr(zh, "开始连读 · 引用最近两条的末尾", "Start reading with recent context")
+            tr(zh, "从这句开始连读", "Start reading with this text")
+        } else if local && plan.display == "copy" {
+            tr(zh, "复制原文", "Copy original")
+        } else if local {
+            tr(zh, "查看原文", "View original")
         } else if plan.display == "bar" {
             tr(zh, "在 Wox 中展开译文", "Expand translation in Wox")
         } else if plan.display == "copy" && host::manual_copy(&self.platform) {
@@ -417,10 +492,15 @@ impl App {
         } else {
             tr(zh, "翻译选中文字", "Translate selection")
         };
-        let mut body =
-            vec![plan.targets(), tr(zh, "只发送文字，不发送截图。", "Text only. No screenshots.").into()];
-        if grant {
-            body.push(tr(zh, "会记住这些服务的文字授权。", "Remember sharing with these services.").into());
+        let mut body = vec![targets.clone()];
+        if !local {
+            body.push(tr(zh, "只发送文字，不发送截图。", "Text only. No screenshots.").into());
+        }
+        if new_access {
+            body.push(tr(zh, "仅本次不会新增文字授权。选择记住后，这些来源以后可以自动接收文字。",
+                "Allow once adds no saved text permission. Remembering allows future text requests.").into());
+        } else if grant {
+            body.push(tr(zh, "文字已授权，还需向 Wox 申请联网许可。", "Text allowed. Network access is still required.").into());
         }
         if plan.display == "copy" && host::manual_copy(&self.platform) {
             body.push(
@@ -428,13 +508,26 @@ impl App {
             );
         }
         if plan.start {
-            body.push(tr(zh,"首组带最近两条末尾的完整句，合计最多 360 字符。/once 隔离本次，/read 管理前文。",
-            "First group only: up to 360 characters from two recent texts. /once excludes context; /read manages it.").into());
+            body.push(tr(zh,"从下一次起，首组可带本次连读最近两条末尾的完整句，共至多 360 字符。/once 隔离单次，/read 管理前文。",
+            "Starting next time, up to 360 characters from the last two reading entries go with the first group. /once skips context; /read manages it.").into());
         }
+        let mut has_material = false;
         for d in &plan.drafts {
+            if d.complete() {
+                continue;
+            }
             if !d.error.is_empty() {
                 body.push(format!("{} · {} · {}", d.provider_name, tr(zh, "不会发送", "Not sent"), d.error));
                 continue;
+            }
+            if let Some(code) = &d.code {
+                if let Some(material) = code.material() {
+                    body.push(format!("{} · {}\n{material}", d.provider_name, code.label(zh)));
+                    has_material = true;
+                }
+            }
+            if let Some(note) = d.mode_note {
+                body.push(format!("{} · {}", d.provider_name, note.label(zh)));
             }
             if !d.references.is_empty() {
                 body.push(d.references.join("\n"));
@@ -449,52 +542,76 @@ impl App {
                 );
             }
         }
-        body.push(plan.input.text.clone());
+        if has_material {
+            body.push(format!("{}\n{}", tr(zh, "原文", "Source"), plan.input.text));
+        } else {
+            body.push(plan.input.text.clone());
+        }
         let plan = Rc::new(plan);
         let a = plan.clone();
-        let mut options = vec![Action::new(
-            if grant { tr(zh, "同意并记住文字来源", "Allow and remember") } else { title },
-            move |app, c, id| app.confirm(c, id, &a, None),
-        )];
+        let primary = if new_access {
+            tr(zh, "同意并记住文字来源", "Allow and remember")
+        } else if grant {
+            tr(zh, "申请联网并翻译", "Request network access and translate")
+        } else {
+            title
+        };
+        let mut options = vec![Action::new(primary, move |app, c, id| {
+            app.confirm(c, id, &a, Approval::Remember)
+        })];
+        if new_access {
+            let a = plan.clone();
+            let once = Action::new(tr(zh, "仅允许本次翻译", "Allow this translation only"),
+                move |app, c, id| app.confirm(c, id, &a, Approval::Once));
+            options.insert(usize::from(plan.input.mode != "single"), once);
+        }
         if multi {
             let a = plan.clone();
             options.push(
                 Action::new(
                     tr(zh, "仅发本次原文给 9B", "Only send this text to 9B"),
-                    move |app, c, id| app.confirm(c, id, &a, Some("index9")),
+                    move |app, c, id| app.confirm(c, id, &a, Approval::TextOnly("index9")),
                 )
                 .key("ctrl+9"),
             );
         }
-        let sources: Vec<_> =
-            self.settings.sources.iter().map(|p| (p.id.clone(), p.site.clone())).collect();
-        let a = plan.clone();
-        options.push(Action::form(
-            tr(zh, "换源 · 仅发正文", "Choose another · Text only"),
-            vec![choice("source", tr(zh, "仅发送原文给", "Send only the text to"), &sources, "index9")],
-            move |app, c, id, v| app.confirm(c, id, &a, Some(value(v, "source"))),
-        ));
-        options.push(Action::copy(tr(zh, "只复制原文", "Copy source instead"), &plan.input.text));
+        if !local {
+            let sources: Vec<_> =
+                self.settings.sources.iter().map(|p| (p.id.clone(), p.site.clone())).collect();
+            let a = plan.clone();
+            options.push(Action::form(
+                tr(zh, "换源 · 仅发正文", "Choose another · Text only"),
+                vec![choice("source", tr(zh, "仅发送原文给", "Send only the text to"), &sources, "index9")],
+                move |app, c, id, v| app.confirm(c, id, &a, Approval::TextOnly(value(v, "source"))),
+            ));
+        }
+        if !local || plan.display != "copy" {
+            options.push(Action::copy(tr(zh, "只复制原文", "Copy source instead"), &plan.input.text));
+        }
         options.push(Action::go(tr(zh, "取消 · 不发送", "Cancel · Do not send"), ""));
         let subtitle = if multi {
-            format!("{} · {}", tr(zh, "Ctrl+9 仅用 9B", "Ctrl+9 for 9B only"), plan.targets())
+            format!("{} · {targets}", tr(zh, "Ctrl+9 仅用 9B", "Ctrl+9 for 9B only"))
         } else {
-            plan.targets()
+            targets
         };
         Row::new(title, subtitle).body(body.join("\n\n")).score(1000).actions(options)
+            .card_buttons(if multi && new_access { 3 } else { 2 })
     }
 
-    fn confirm(&mut self, c: &Context, id: &str, plan: &Plan, preferred: Option<&str>) -> Outcome {
+    fn confirm(&mut self, c: &Context, id: &str, plan: &Plan, approval: Approval<'_>) -> Outcome {
         if self.confirmed.is_some() {
             return Ok(());
         }
         let mut next = plan.clone();
-        if let Some(key) = preferred {
+        if let Approval::TextOnly(key) = approval {
             let p = self.settings.source(key).ok_or_else(|| {
                 tr(self.settings.zh, "请选择可用的翻译源", "Choose an available provider").to_owned()
             })?;
             next.lane = None;
             next.start = false;
+            // 换接收方只剥离附加材料；/write 或连读算出的目标语言仍是用户选择的方向。
+            next.input.from.clone_from(&plan.drafts[0].from);
+            next.input.to.clone_from(&plan.drafts[0].to);
             next.input.mode = "single".into();
             next.sources = vec![p.clone()];
             next.drafts = vec![pipeline::plan(&next.input, &self.settings, p, &[], None)];
@@ -505,7 +622,7 @@ impl App {
         if next.sources.len() > 1 {
             let latest = self.catalog.load(c)?;
             for (source, draft) in next.sources.iter().zip(&mut next.drafts) {
-                if draft.error.is_empty() {
+                if draft.error.is_empty() && !draft.complete() {
                     let current =
                         latest.source(&source.id).filter(|p| p.origin == source.origin).ok_or_else(|| {
                             tr(latest.zh, "来源已改变，请重新选择。", "Provider changed. Choose again.")
@@ -516,37 +633,33 @@ impl App {
                     }
                 }
             }
-            let eligible = next.eligible();
-            if !eligible.is_empty() {
-                if !next.keeps_name() {
-                    self.permit(c, &eligible)?;
-                }
-                self.confirmed = Some(Box::new(next));
+        }
+        let recipients = next.recipients();
+        let once = if recipients.is_empty() {
+            Vec::new()
+        } else if matches!(approval, Approval::Remember) {
+            self.permit(c, &recipients)?;
+            Vec::new()
+        } else {
+            self.permit_each_once(c, &recipients)?
+        };
+        if next.sources.len() > 1 {
+            if next.drafts.iter().any(|d| d.error.is_empty()) {
+                self.confirmed = Some((Box::new(next), once));
             }
             WoxApi.refresh_query(c, RefreshQueryParam::default().preserve_selected_index(true));
             return Ok(());
         }
-        // 选区或复制动作也可能要求确认；仅展示原样保留的名称不需要授权翻译源。
-        if !next.keeps_name() {
-            self.permit(c, &next.sources)?;
-        }
-        self.begin(c, next, Some(id))
+        self.begin(c, next, Some(id), once)
     }
 }
 
 impl Plan {
-    // 这些名称不启动请求。等用户选择「翻译名称」时才确认拆词和接收方。
-    pub(super) fn keeps_name(&self) -> bool {
-        self.drafts.iter().all(|e| {
-            !e.error.is_empty() || (e.complete() && pipeline::fixed_name(e).is_some())
-        })
-    }
-
-    pub(super) fn eligible(&self) -> Vec<Source> {
+    fn recipients(&self) -> Vec<Source> {
         self.sources
             .iter()
             .zip(&self.drafts)
-            .filter(|(_, d)| d.error.is_empty())
+            .filter(|(_, d)| d.error.is_empty() && !d.complete())
             .map(|(p, _)| p.clone())
             .collect()
     }
@@ -563,14 +676,12 @@ impl Plan {
                     && a.terms == b.terms
             })
     }
-    fn targets(&self) -> String {
-        self.sources
-            .iter()
-            .zip(&self.drafts)
-            .filter(|(_, d)| d.error.is_empty())
-            .map(|(p, _)| p.site.as_str())
-            .collect::<Vec<_>>()
-            .join(" + ")
+    fn targets(&self, zh: bool) -> String {
+        let recipients = self.recipients();
+        if recipients.is_empty() {
+            return tr(zh, "本地保留 · 不发送", "Kept locally · Nothing sent").into();
+        }
+        recipients.iter().map(|p| p.site.as_str()).collect::<Vec<_>>().join(" + ")
     }
     pub(super) fn compact(&self) -> bool {
         self.sources.len() == 1

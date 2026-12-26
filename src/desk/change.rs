@@ -12,6 +12,7 @@ pub struct Edit {
     pub strip_extras: bool,
     pub tone: Option<String>,
     pub term: Option<Term>,
+    pub use_book: bool,
     pub retry: bool,
     pub use_new_scope: bool,
     pub merge_next: bool,
@@ -82,10 +83,52 @@ impl Change {
             tr(zh, "正在重译", "Revising")
         };
         let row = Row::new(title, format!("{title} · {}", draft.title)).id(id);
-        match self.previous(base, zh) {
-            Some(previous) => row.revising(zh, previous, partial),
-            None => row.loading(&self.raw, partial),
-        }
+        let mut row = if self.edit.retry && !pipeline::waiting_on_qualifier(&base.units) {
+            // 续译会在同一份译本补段。先展示已译部分，后面的进度帧直接在原位补齐。
+            let completed = pipeline::interrupted_text(base, zh);
+            let mut row = row.loading(&self.raw, &completed);
+            if !completed.is_empty() {
+                let key = self.key.clone();
+                row.actions.push(Action::new(
+                    tr(zh, "复制已译部分", "Copy finished text"), move |app, c, _| {
+                        let job = app.running_change(&key).ok_or_else(|| app.expired())?;
+                        let (_, current) = app.focused(&job.focus)?;
+                        if pipeline::waiting_on_qualifier(&current.units) {
+                            return Err(app.expired());
+                        }
+                        host::copy(c, &pipeline::parts_text(current));
+                        Ok(())
+                    },
+                ));
+            }
+            row
+        } else if let Some(previous) = self.previous(base, zh) {
+            row.revising(zh, previous, partial)
+        } else {
+            row.loading(&self.raw, partial)
+        };
+        let key = self.key.clone();
+        let retry = self.edit.retry;
+        let stop = if retry {
+            tr(zh, "停止续译 · 保留进度", "Stop and keep progress")
+        } else {
+            tr(zh, "停止重译 · 返回原译", "Stop and return to previous")
+        };
+        row.actions.push(Action::new(
+            stop,
+            move |app, c, id| {
+                let job = app.running_change(&key).ok_or_else(|| app.expired())?;
+                let focus = app.change_focus(job)?;
+                // 仅结束这一行。并行来源和别段的在途候选仍按各自的任务归属结算。
+                app.stop_change(c, &key);
+                if retry {
+                    let mut updated = app.focused(&focus)?.0.clone();
+                    app.save_doc(c, &mut updated);
+                }
+                app.repaint(id, &focus)
+            },
+        ));
+        row
     }
 }
 
@@ -166,7 +209,6 @@ impl App {
         let p = self.settings.source(service).cloned().ok_or_else(|| {
             tr(zh, "原翻译源已移除，请换源。", "Provider removed. Choose another.").to_owned()
         })?;
-        engine::validate(&p, &self.settings)?;
         let same = p.origin == scope.origin;
         let same_provider = same && p.id == scope.owner;
         if confirmed.is_some_and(|(owner, origin)| owner != p.id || origin != p.origin) {
@@ -228,11 +270,14 @@ impl App {
         {
             return Err(tr(zh, "请选择支持上下文的模型。", "Choose a model with context support.").into());
         }
-        let basis = revisions::basis(&self.book, doc, &scope, f.section);
+        let basis = revisions::basis(&self.book, doc, base, &scope, f.section);
         let inherit = same && p.model() && !edit.strip_extras;
-        let mut terms = if inherit { basis.terms } else { Vec::new() };
+        let mut terms = if edit.use_book {
+            self.book.terms(false)
+        } else if inherit { basis.terms } else { Vec::new() };
         if let Some(term) = &edit.term {
-            terms.retain(|t| t.source != term.source);
+            let override_key = text::term_key(&term.source);
+            terms.retain(|t| text::term_key(&t.source) != override_key);
             terms.insert(0, term.clone());
         }
         // None 延续原依据，Some([]) 是主动清空，不可回读旧语境。
@@ -256,6 +301,14 @@ impl App {
         } else {
             pipeline::prepare(if f.section.is_some() { raw.trim() } else { &raw }, mark, p.index())
         };
+        let terms = if p.model() { text::unit_terms(&units, &terms) } else { Vec::new() };
+        if edit.use_book && terms.is_empty() {
+            return Err(tr(zh, "当前作品词表没有匹配词条，未发送。", "No terms match the active glossary. Nothing sent.").into());
+        }
+        if edit.term.as_ref().is_some_and(|term| !terms.contains(term)) {
+            return Err(tr(zh, "可翻译正文中未找到此词。代码、路径和占位符原样保留。",
+                "Term not found in translatable text. Code, paths and placeholders are preserved.").into());
+        }
         let title = f.section.map_or_else(|| p.name.clone(), |i| format!("§{} · {}", i + 1, p.name));
         let mut proposal = Edition {
             title,
@@ -276,9 +329,9 @@ impl App {
             } else {
                 scope.task.clone()
             },
-            paused: base.paused && edit.resume.is_none(),
-            continuous: edit.resume.is_some() || base.continuous,
-            terms: if p.model() { text::match_terms(&raw, &terms) } else { Vec::new() },
+            paused: base.paused && edit.resume.is_none() && !edit.strip_extras,
+            continuous: edit.resume.is_some() || (base.continuous && inherit),
+            terms,
             references,
             link: if carry {
                 basis.link
@@ -287,7 +340,9 @@ impl App {
             },
             units,
             range: f.section,
-            context_kind: if edit.references.is_some() || !detail.is_empty() {
+            context_kind: if edit.resume.as_ref().is_some_and(|(link, _)| !link.lines.is_empty()) {
+                "reading".into()
+            } else if edit.references.as_ref().is_some_and(|v| !v.is_empty()) || !detail.is_empty() {
                 "context".into()
             } else if carry {
                 scope.context_kind.clone()
@@ -297,6 +352,11 @@ impl App {
             separate: edit.retry && base.separate,
             ..Edition::default()
         };
+        if proposal.task == "write" && !p.model() {
+            proposal.mode_note = Some(ModeNote::PlainWrite);
+        } else if edit.retry && same_provider {
+            proposal.mode_note = base.mode_note;
+        }
 
         if let Some(words) = &edit.fixed_name {
             if pipeline::enable_fixed_name(&mut proposal).as_ref() != Some(words) {
@@ -326,21 +386,29 @@ impl App {
             pipeline::detect_code(&mut proposal, &p, true);
         }
 
-        if confirmed.is_none()
+        let local = proposal.complete();
+        if !local {
+            engine::validate(&p, &self.settings)?;
+        }
+        if !local && confirmed.is_none()
             && (edit.fixed_name.is_some()
                 || !self.book.ok(&p)
                 || (!same && edit.provider.is_none())
                 || !host::connected(c, std::slice::from_ref(&p)))
         {
-            let mut parts = vec![p.site.clone(), edit.fixed_name.clone().unwrap_or(raw)];
+            let mut parts = vec![p.site.clone(), proposal.code.as_ref()
+                .and_then(CodeReading::material).map(str::to_owned).unwrap_or(raw)];
             parts.extend(proposal.references);
             parts.extend(proposal.terms.iter().map(|t| format!("{} → {} {}", t.source, t.target, t.note)));
+            if !proposal.tone.is_empty() {
+                parts.push(format!("{}{}", tr(zh, "语气：", "Tone: "), proposal.tone));
+            }
             let label = p.site.clone();
             let focus = f.clone();
             let confirm_label = if edit.fixed_name.is_some() {
                 tr(zh, "同意仅发送以上拆词并翻译", "Allow and translate only these words")
             } else {
-                tr(zh, "同意使用此来源并翻译", "Allow and translate")
+                tr(zh, "仅本次使用此来源并翻译", "Allow once and translate")
             };
             let (owner, origin) = (p.id, p.origin);
             let yes = Action::new(confirm_label, move |app, c, id| {
@@ -368,17 +436,17 @@ impl App {
             basis_changed: basis.changed || basis.unavailable,
             session: self.book.reading.as_ref().map(|r| r.session.clone()),
         };
-        let row = job.progress(zh, id, base, &proposal, "");
-        if confirmed.is_some() {
-            // 先核对版本、接收方和拆词，再授予文字与联网权限。
-            self.permit(c, std::slice::from_ref(&p))?;
+        if local {
+            return self.changed(c, id, job, proposal);
         }
+        let row = job.progress(zh, id, base, &proposal, "");
+        let once = confirmed.map(|_| self.permit_once(c, &p)).transpose()?;
         if self.replace(row) {
             // 用户已经确认换源。即便这一组返回前切走，也不能再把待译段交回先前的服务。
             if job.edit.retry && job.edit.provider.is_some() {
                 self.checkpoint_change(&job, &proposal);
             }
-            self.start_passage(c, id, &p, proposal, Destination::Revision(Box::new(job)), false);
+            self.start_passage(c, id, &p, proposal, Destination::Revision(Box::new(job)), false, once);
         }
         Ok(())
     }
@@ -447,7 +515,7 @@ impl App {
         if revisions::resume(&mut d, base, proposal) {
             let rows = self.resumed_rows(doc, &d, false);
             self.book.update(&d);
-            if let Some(batch) = self.batch.as_mut().filter(|b| b.doc.id == d.id) {
+            if let Some(batch) = self.batches.get_mut(&d.id) {
                 batch.doc = d;
             }
             for row in rows {
@@ -460,6 +528,15 @@ impl App {
         let zh = self.settings.zh;
         let draft = &item.proposal;
         let mut parts = vec![info(draft)];
+        let mut resume = tr(zh, "继续候选 · 只译余下部分", "Resume candidate · Unfinished parts only").to_owned();
+        if let Some(source) = self.settings.source(&draft.owner)
+            .filter(|p| p.origin == draft.origin && !self.book.ok(p))
+        {
+            resume = format!("{}{}", tr(zh, "仅本次续译 · 发给 ", "Resume once with "), source.site);
+            parts.push(resume.clone());
+            parts.extend(draft.references.iter().cloned());
+            parts.extend(draft.terms.iter().map(|t| format!("{} → {} {}", t.source, t.target, t.note)));
+        }
         if !pipeline::waiting_on_qualifier(&draft.units) {
             let text = pipeline::interrupted_text(draft, zh);
             if !text.trim().is_empty() {
@@ -486,11 +563,8 @@ impl App {
         parts.push(item.job.raw.clone());
         let back = item.clone();
         let key = item.job.key.clone();
-        let actions = vec![
-            Action::new(
-                tr(zh, "继续候选 · 只译余下部分", "Resume candidate · Unfinished parts only"),
-                move |app, c, id| app.continue_candidate(c, id, &key),
-            ),
+        let mut actions = vec![
+            Action::new(resume, move |app, c, id| app.continue_candidate(c, id, &key, false)),
             Action::new(tr(zh, "回到原译", "Back to original"), move |app, _, id| {
                 let focus = app.change_focus(&back.job)?;
                 app.repaint(id, &focus)
@@ -498,6 +572,11 @@ impl App {
             Action::copy(tr(zh, "复制原文", "Copy source"), &item.job.raw),
             Action::go(tr(zh, "来源与发送范围", "Providers and sharing"), "/access"),
         ];
+        if draft.context_kind == "reading" && !draft.references.is_empty() {
+            let key = item.job.key.clone();
+            actions.insert(1, Action::new(tr(zh, "不带前文续译候选", "Resume candidate without context"),
+                move |app, c, id| app.continue_candidate(c, id, &key, true)));
+        }
         let title = if draft.error.is_empty() {
             tr(zh, "候选未完成", "Unfinished candidate")
         } else {
@@ -508,9 +587,9 @@ impl App {
             .actions(actions)
     }
 
-    fn continue_candidate(&mut self, c: &Context, id: &str, key: &str) -> Outcome {
+    fn continue_candidate(&mut self, c: &Context, id: &str, key: &str, without: bool) -> Outcome {
         let zh = self.settings.zh;
-        if self.change_running(key) {
+        if self.running_change(key).is_some() {
             return Err(tr(zh, "该候选正在翻译。", "This candidate is already running.").into());
         }
         let item =
@@ -523,18 +602,14 @@ impl App {
         let focus = self.change_focus(&item.job)?;
         let (d, base) = self.focused(&focus)?;
         engine::validate(p, &latest)?;
-        if !self.book.ok(p) || !host::connected(c, std::slice::from_ref(p)) {
-            return Err(tr(
-                zh,
-                "请先在发送范围重新授权原来源。",
-                "Reauthorize the original provider in sharing settings.",
-            )
-            .into());
-        }
         let mut proposal = draft.clone();
-        let basis = revisions::basis(&self.book, d, draft, None);
+        let basis = revisions::basis(&self.book, d, draft, draft, None);
         proposal.terms = basis.terms;
-        if draft.link.is_some() {
+        if without {
+            proposal.references.clear();
+            proposal.link = None;
+            proposal.context_kind.clear();
+        } else if draft.link.is_some() {
             proposal.references = basis.references;
             proposal.link = basis.link;
         }
@@ -546,16 +621,20 @@ impl App {
         let mut job = item.job.clone();
         job.focus = focus.clone();
         let row = job.progress(zh, id, base, draft, &partial);
+        let once = if !self.book.ok(p) || !host::connected(c, std::slice::from_ref(p)) {
+            Some(self.permit_once(c, p)?)
+        } else {
+            None
+        };
         if self.replace(row) {
             // 发起请求并不代表本组已成功。切换查询可能直接取消回调，
             // 在下一次落组或最终完成之前始终保留上一份可继续的快照。
-            self.start_passage(c, id, p, proposal, Destination::Revision(Box::new(job)), false);
+            self.start_passage(c, id, p, proposal, Destination::Revision(Box::new(job)), false, once);
         }
         Ok(())
     }
 
     pub fn changed(&mut self, c: &Context, id: &str, mut job: Change, mut proposal: Edition) -> Outcome {
-        let zh = self.settings.zh;
         job.focus = self.change_focus(&job)?;
         if !job.edit.retry && !proposal.complete() {
             self.focused(&job.focus)?;
@@ -571,12 +650,18 @@ impl App {
         let version = focus.index(&d).ok_or_else(|| self.expired())?;
         let scope = revisions::scope_of(&base, focus.section);
 
+        if proposal.ambiguous {
+            proposal.previous_target = proposal.link.as_ref()
+                .and_then(|link| self.book.prior_translation(link))
+                .unwrap_or_default();
+        }
         if edit.retry {
             if !revisions::resume(&mut d, &base, &proposal) {
                 return Err(self.expired());
             }
             let rows = self.resumed_rows(doc, &d, true);
-            self.save_doc(c, &d);
+            self.book.finish_reading(&mut d);
+            self.save_doc(c, &mut d);
             // 续译只填各版本共用的缺段，不创建候选，也不覆盖缺口两侧已有的译文。
             for row in rows {
                 self.replace(row);
@@ -595,6 +680,15 @@ impl App {
                     parents.extend(u.parents.clone());
                 } else {
                     parents.push(revisions::revision(u));
+                }
+            }
+            basis.revised_slots.clear();
+            if let Some(aligned) = &focus.alignment {
+                basis.revised_slots = std::mem::take(&mut slots);
+                parents.clear();
+                for anchor in aligned.get(i..i + count).ok_or_else(|| self.expired())? {
+                    slots.extend_from_slice(&anchor.slots);
+                    parents.push(anchor.parent.clone());
                 }
             }
             let mut local = revisions::scope_snapshot(&proposal);
@@ -660,7 +754,7 @@ impl App {
         let index = revisions::add_version(&mut d, proposal, Some(version));
         if session.is_some() && self.book.reading.as_ref().map(|r| &r.session) == session.as_ref() {
             if let Some((_, pid)) = edit.resume.filter(|_| same) {
-                self.book.append_from(&d.id, &d.editions[index], pid);
+                self.book.append_from(&d, &d.editions[index], pid);
             }
             if edit.use_new_scope {
                 if let Some(lane) = self.book.reading.as_mut() {
@@ -669,7 +763,7 @@ impl App {
                 }
             }
         }
-        self.save_doc(c, &d);
+        self.save_doc(c, &mut d);
         self.repaint(id, &Focus::new(&d, index, focus.section))
     }
 }

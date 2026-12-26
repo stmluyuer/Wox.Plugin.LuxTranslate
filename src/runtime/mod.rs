@@ -6,7 +6,7 @@ mod timers;
 use crate::{domain::*, ui::*, App};
 use wox_plugin::*;
 
-pub use batch::Batch;
+pub use batch::Batches;
 pub use dispatch::{Destination, Pending, Single, Work};
 pub use query::Capture;
 pub use timers::Timers;
@@ -40,24 +40,20 @@ impl App {
         self.confirmed = None;
         self.epoch = self.epoch.wrapping_add(1);
         // 后台截图可以继续发请求，但离开后不能再改写旧结果页。
-        if let Some(batch) = &mut self.batch {
+        if let Some(batch) = &mut self.batches.shot {
             batch.rows.clear();
         }
         self.stop_page_timers(c);
         self.rows.clear();
         let shot = self.shot_id();
         self.discard_work(c, |work| work.detached && shot.as_deref().is_some_and(|id| work.belongs_to(id)));
-        if let Some(batch) = self.batch.as_mut() {
-            if !batch.shot {
-                batch.doc.running_sources = 0;
-                self.book.update(&batch.doc);
-                self.batch = None;
-            }
+        if let Some(batch) = self.batches.foreground.take() {
+            batch.leave(&mut self.book);
         }
     }
 
-    pub fn cancel_batch(&mut self, c: &Context) {
-        if let Some(batch) = self.batch.take() {
+    pub fn cancel_shot(&mut self, c: &Context) {
+        if let Some(batch) = self.batches.shot.take() {
             self.discard_work(c, |w| !w.belongs_to(&batch.doc.id));
         }
     }
@@ -65,17 +61,18 @@ impl App {
     pub fn cancel_all(&mut self, c: &Context) {
         self.confirmed = None;
         self.candidates.clear();
-        self.batch = None;
+        self.batches = Batches::default();
         self.discard_work(c, |_| false);
         self.capture = None;
     }
 
     pub fn shot_id(&self) -> Option<String> {
-        self.batch.as_ref().filter(|b| b.shot).map(|b| b.doc.id.clone())
+        self.batches.shot.as_ref().map(|b| b.doc.id.clone())
     }
 
     pub fn leave(&mut self, c: &Context) {
         self.unbind(c);
+        self.catalog.leave_filters();
         self.capture = None;
         self.typing_ocr = false;
         self.query = Query::default();

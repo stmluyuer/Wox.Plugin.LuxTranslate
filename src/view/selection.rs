@@ -1,5 +1,5 @@
 //! 可选文本的拖选与复制由宿主负责。插件只处理 Wox 明确回传 Key 的 span 点击。
-use super::{Effect, Panel};
+use super::{Effect, Lookup, Panel};
 use crate::domain::{tr, Unit};
 use crate::text::{align_text, byte_at, len16, select_occurrence, sentences, word_occurrences};
 use crate::view::*;
@@ -199,7 +199,7 @@ impl Selection {
             return;
         }
         if p.raw.encode_utf16().take(10_001).count() <= 10_000 {
-            self.left = hits(&p.raw, true, self.doc, p.lookup || !p.anchors.is_empty());
+            self.left = hits(&p.raw, true, self.doc, p.lookup != Lookup::Off || !p.anchors.is_empty());
         }
         if !p.anchors.is_empty() {
             self.right = hits(&p.text, false, self.doc, true);
@@ -216,23 +216,45 @@ impl Selection {
         };
         if self.selected.as_ref().is_some_and(|(_, h)| h.key == key)
             && self.error.is_empty()
-            && (self.busy || !self.meaning.is_empty() || !source || !p.lookup)
+            && (self.busy || !self.meaning.is_empty() || !source || p.lookup != Lookup::Direct)
         {
             return Effect::None;
         }
         self.clear();
         self.selected = Some((source, hit.clone()));
-        if !source || hit.measure.is_some() || !p.lookup {
+        if !source || hit.measure.is_some() || p.lookup == Lookup::Off {
             return Effect::Redraw;
         }
         if let Some(text) = self.cache.get(&hit.start) {
             self.meaning = text.clone();
             return Effect::Redraw;
         }
-        // 仅在用户主动点原词时发送。再次从脱敏文本校验词和所在句，绝不用第一次字符串命中。
-        match select_occurrence(&p.raw, hit.start, &p.raw[hit.bytes]) {
+        if p.lookup == Lookup::Confirm {
+            return Effect::Redraw;
+        }
+        self.query_word(p)
+    }
+
+    pub(super) fn confirm(&mut self, p: &Panel, handler: &str) -> Effect {
+        // 快速改选时，上一张词卡的确认不能发送刚选中的另一句。
+        if p.lookup != Lookup::Confirm || self.busy || !self.meaning.is_empty()
+            || handler != format!("lookupOnce{}", self.request)
+        {
+            return Effect::None;
+        }
+        self.query_word(p)
+    }
+
+    fn query_word(&mut self, p: &Panel) -> Effect {
+        let Some((true, hit)) = &self.selected else { return Effect::None };
+        if hit.measure.is_some() {
+            return Effect::None;
+        }
+        // 从脱敏文本校验词和所在句，绝不用第一次字符串命中。
+        match select_occurrence(&p.raw, hit.start, &p.raw[hit.bytes.clone()]) {
             Some(word) => {
                 self.busy = true;
+                self.error.clear();
                 Effect::Lookup(word)
             }
             _ => {
@@ -281,20 +303,28 @@ impl Selection {
         if self.meaning.is_empty() && local.find(word) != local.rfind(word) {
             return None;
         }
-        let other = &other[b.clone()];
-        let i = other.find(needle)?;
-        if other.rfind(needle)? != i {
-            return None;
-        }
-        let range = b.start + i..b.start + i + needle.len();
-        // 原样保留的专名还要在另一侧恰好是一个词，不能因命中路径、代码或子串而联动。
-        if self.meaning.is_empty() {
-            let tokens = if source { &self.left } else { &self.right };
-            if !tokens.iter().any(|h| h.bytes == range) {
+        // 先找有效分词的边界，再判断是否唯一。art 在 cart 中不算一次，
+        // 代码和路径里的同名文本也不能挤掉真正的对应词。释义可以跨多个词。
+        let tokens = if source { &self.left } else { &self.right };
+        let mut ranges = tokens.iter().filter_map(|token| {
+            let start = token.bytes.start;
+            let end = start + needle.len();
+            if start < b.start || end > b.end || token.measure.is_some()
+                || !other.get(start..end)?.eq_ignore_ascii_case(needle)
+            {
                 return None;
             }
-        }
-        Some(range)
+            if token.bytes.end != end
+                && (self.meaning.is_empty()
+                    || !tokens.iter().any(|h| h.bytes.end == end && h.measure.is_none())
+                    || select_occurrence(other, token.start, &other[start..end]).is_none())
+            {
+                return None;
+            }
+            Some(start..end)
+        });
+        let only = ranges.next()?;
+        ranges.next().is_none().then_some(only)
     }
 
     pub(super) fn paragraph(&self, p: &Panel, source: bool) -> Value {
@@ -339,9 +369,11 @@ impl Selection {
             if hit.measure.is_some() {
                 props["tooltip"] =
                     json!(tr(p.zh, "查看变化量 · 本地说明", "Change in quantity · local note"));
-            } else if source && p.lookup {
+            } else if source && p.lookup == Lookup::Direct {
                 props["tooltip"] =
                     json!(tr(p.zh, "查本句中的词义 · 哔哩哔哩 9B", "Meaning in context · Bilibili 9B"));
+            } else if source && p.lookup == Lookup::Confirm {
+                props["tooltip"] = json!(tr(p.zh, "选中原词 · 不发送", "Select word · No request"));
             }
             spans.push(node("span", &hit.key, props, vec![]));
             cursor = hit.bytes.end;
@@ -384,8 +416,9 @@ impl Selection {
                 } else {
                     String::new()
                 };
-                let lookup = *source && p.lookup;
-                let caption = if lookup {
+                let lookup = *source && p.lookup != Lookup::Off;
+                let offer = lookup && p.lookup == Lookup::Confirm && !self.busy && self.meaning.is_empty();
+                let caption = if lookup && !offer {
                     tr(zh, "句中义", "In context")
                 } else if *source {
                     tr(zh, "原文", "Source")
@@ -394,7 +427,15 @@ impl Selection {
                 };
                 let mut card = vec![label("where", &format!("{word}{count}   ·   {caption}"), accent())];
                 let mut controls = vec![];
-                if lookup {
+                if offer {
+                    if !self.error.is_empty() {
+                        card.push(txt("lookup", &self.error, 14, warning(), true));
+                    }
+                    card.push(label("scope", tr(zh, "仅本次发送该词和所在原句给哔哩哔哩 9B",
+                        "Share this word and sentence with Bilibili 9B once"), soft()));
+                    controls.push(button(&format!("lookupOnce{}", self.request),
+                        tr(zh, "查本句中的词义", "Look up in context"), "secondary"));
+                } else if lookup {
                     let value = if self.busy {
                         tr(zh, "正在查词…", "Looking up…")
                     } else if !self.error.is_empty() {
@@ -420,16 +461,16 @@ impl Selection {
                 items.push(group("meaning", card));
             }
         }
-        if p.lookup && self.left.iter().any(|h| h.measure.is_none()) {
-            items.push(label(
-                "help",
-                tr(
-                    zh,
-                    "点原词查义 · 仅将该词和所在句交给哔哩哔哩 9B",
-                    "Click a word · sends word and sentence to Bilibili 9B",
-                ),
-                soft(),
-            ));
+        if p.lookup != Lookup::Off && self.left.iter().any(|h| h.measure.is_none()) {
+            let hint = if p.lookup == Lookup::Direct {
+                tr(zh, "点原词查义 · 仅将该词和所在句交给哔哩哔哩 9B",
+                    "Click a word · sends word and sentence to Bilibili 9B")
+            } else {
+                tr(zh, "点原词选择 · 确认查义才发送", "Select a word · Only sent after confirmation")
+            };
+            items.push(label("help", hint, soft()));
+        } else if !short(&p.raw) && !p.outline.is_empty() {
+            items.push(label("help", tr(zh, "打开单段可点词查义", "Open a section to look up a word"), soft()));
         }
     }
 }

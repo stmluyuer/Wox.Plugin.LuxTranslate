@@ -43,7 +43,7 @@ impl App {
         let automatic = section.is_none() && e.code.as_ref().is_some_and(|m| !m.manual());
         let mut out = Vec::new();
         let route = |label: &str, page: &str| Action::go(label, format!("/{page} {}", d.id));
-        let at = if candidate && section.is_some() { revisions::placement(d.current(), e) } else { None };
+        let at = f.placement(d, e);
         let active_at = at.as_ref().map(|p| p.start);
         let entry = d.id.clone();
         let back = Action::new(t("回到采用的版本", "Back to active version"), move |app, _, id| {
@@ -59,6 +59,13 @@ impl App {
                 )
                 .named("retry"),
             );
+            if section.is_none() && scope.context_kind == "reading" && !basis.references.is_empty() {
+                out.push(edit_action(
+                    t("不带前文续译 · 保持连读", "Resume without context · Keep reading"),
+                    f,
+                    Edit { retry: true, references: Some(vec![]), ..Edit::default() },
+                ).named("without"));
+            }
             let completed = pipeline::parts_text(e);
             if !pipeline::waiting_on_qualifier(&e.units) && !completed.trim().is_empty() {
                 out.push(Action::copy(t("仅复制已完成部分", "Copy completed parts only"), completed));
@@ -98,7 +105,7 @@ impl App {
                 );
             }
             if candidate {
-                if !at.as_ref().is_some_and(|a| a.applied) {
+                if f.matches_range(e) && (section.is_none() || at.as_ref().is_some_and(|a| !a.applied)) {
                     let focus = f.clone();
                     let label = if section.is_some() {
                         t("采用此版 · 仅改选段", "Adopt this section")
@@ -112,12 +119,15 @@ impl App {
                     );
                 }
                 out.push(back.clone());
-                if e.applied_section.is_some() {
+                if e.applied_section.is_some() && e.complete() && f.matches_range(e) {
                     let focus = f.clone();
                     out.push(Action::new(
                         t("查看当时的整篇版本", "View whole snapshot"),
                         move |app, _, id| {
                             let (_, snapshot) = app.focused(&focus)?;
+                            if !snapshot.complete() || !focus.matches_range(snapshot) {
+                                return Err(app.expired());
+                            }
                             let whole = snapshot.target();
                             let pick = focus.clone();
                             let restore = Action::new(
@@ -152,6 +162,17 @@ impl App {
                     t("撤回上次采用", "Undo adoption")
                 };
                 out.push(Action::new(label, move |app, c, id| app.undo(c, id, &focus)).named("undo"));
+            }
+            if let Some(note @ (ModeNote::PlainBook | ModeNote::PlainWrite)) = e.mode_note.filter(|_| section.is_none()) {
+                let use_book = note == ModeNote::PlainBook;
+                let label = if use_book {
+                    t("使用当前作品词条重译 · 9B", "Use active glossary · 9B")
+                } else {
+                    t("按对外表达重译 · 9B", "Rewrite for sending · 9B")
+                };
+                out.push(edit_action(label, f, Edit {
+                    provider: Some("index9".into()), use_book, ..Edit::default()
+                }));
             }
             if automatic {
                 out.push(edit_action(
@@ -195,7 +216,12 @@ impl App {
             && !pipeline::waiting_on_qualifier(&e.units)
             && e.units.iter().filter(|u| !u.source.trim().is_empty()).count() > 1
         {
-            out.push(route(t("逐句对照 / 局部精译", "Compare and refine sections"), "sections"));
+            let label = t("逐句对照 / 局部精译", "Compare and refine sections");
+            out.push(if candidate {
+                Action::go(label, format!("/sections {} 0 {}", d.id, f.identity))
+            } else {
+                route(label, "sections")
+            });
         }
         let models: Vec<_> = self
             .settings
@@ -472,15 +498,17 @@ impl App {
         ));
         out.push(Action::copy(t("复制原文", "Copy source"), raw));
         let paths = text::copyable_locations(raw);
-        if !paths.is_empty() {
+        if let [path] = paths.as_slice() {
+            out.push(Action::copy(t("复制路径或链接", "Copy path or link"), path));
+        } else if !paths.is_empty() {
             let items: Vec<_> = paths.iter().map(|p| (p.clone(), p.clone())).collect();
             out.push(Action::form(
                 t("复制路径或链接", "Copy path or link"),
                 vec![choice("path", t("选择路径或链接", "Choose path or link"), &items, &paths[0])],
                 move |_, c, _, v| {
-                    if let Some(p) = v.get("path").filter(|p| paths.contains(*p)) {
-                        host::copy(c, p);
-                    }
+                    let path = v.get("path").filter(|p| paths.contains(*p))
+                        .ok_or(tr(zh, "请选择路径或链接", "Choose a path or link"))?;
+                    host::copy(c, path);
                     Ok(())
                 },
             ));
@@ -501,12 +529,11 @@ impl App {
                 }));
             }
             out.extend(self.study_actions(f, raw));
-            let context_model = self.settings.source(&primary).filter(|p| {
-                p.origin == scope.origin || scope.owner == "microsoft"
-            });
-            out.extend(self.term_actions(f, raw, target, context_model.filter(|p| p.origin != scope.origin)));
+            let model = self.settings.source(&primary);
+            out.extend(self.term_actions(f, raw, target, model.filter(|p| p.origin != scope.origin)));
             out.push(Action::go(t("管理作品词表", "Manage glossary"), "/terms"));
-            if let Some(p) = context_model.filter(|_| section.is_none()) {
+            let plain = self.settings.source(&scope.owner).is_some_and(|p| !p.model());
+            if let Some(p) = model.filter(|p| section.is_none() && (p.origin == scope.origin || plain)) {
                 let focus = f.clone();
                 let owner = p.id.clone();
                 let origin = p.origin.clone();
@@ -556,7 +583,7 @@ impl App {
                         let (d, chosen) = (doc.clone(), e.clone());
                         app.book.start(&d, &chosen);
                         if let Some(lane) = app.book.reading.as_mut() {
-                            // 微软译文只提供首条原文；后续请求及授权按表单中的模型处理。
+                            // 普通翻译源只提供首条原文；后续请求及授权按表单中的模型处理。
                             lane.owner.clone_from(&owner);
                             lane.origin.clone_from(&origin);
                             lane.label.clone_from(&label);
@@ -612,7 +639,7 @@ impl App {
                 )
             },
         ));
-        if done && (section.is_some() || e.code.is_none()) {
+        if done && (section.is_some() || e.code.is_none()) && e.units.iter().any(|u| !u.fixed) {
             out.push(edit_action(t("重新翻译", "Translate again"), f, Edit::default()));
         }
         if d.editions.len() > 1 {
@@ -620,6 +647,7 @@ impl App {
         }
         if section.is_some() {
             let entry = d.id.clone();
+            let full = f.entry_route(d);
             out.push(
                 Action::new(t("回到全文", "Full text"), move |app, c, id| {
                     if app.query.search.starts_with("/sections")
@@ -629,7 +657,7 @@ impl App {
                             .get("luxDocument")
                             .is_some_and(|s| s.starts_with("/sections"))
                     {
-                        app.go(c, &format!("/entry {entry}"));
+                        app.go(c, &full);
                         Ok(())
                     } else {
                         app.show_active(id, &entry, None)

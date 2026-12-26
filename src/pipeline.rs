@@ -1,10 +1,10 @@
 use crate::domain::{
-    tr, uid, CodeReading, Edition, Input, Link, Reading, Request, Settings, Source, Term, Unit, Usage,
+    tr, uid, CodeReading, Edition, Input, Link, ModeNote, Reading, Request, Settings, Source, Term, Unit, Usage,
 };
 use crate::text::code::{self, Detected};
 use crate::text::{
-    align_text, byte_at, context_window, continuation, detect_language, grouped_parts, item_parts, len16,
-    match_terms, passage_context, protect, protect_at, re, split_text, strict_weekday, Protected, BLOCK_LIMIT,
+    align_text, byte_at, canonical_markers, context_window, continuation, detect_language, grouped_parts, item_parts, len16,
+    passage_context, protect, protect_at, re, split_blocks, strict_weekday, unit_terms, Protected, BLOCK_LIMIT,
     MARKER_ERROR,
 };
 pub use crate::text::{qualifier_end, waiting_on_qualifier};
@@ -38,23 +38,40 @@ pub fn plan(input: &Input, s: &Settings, p: &Source, terms: &[Term], reading: Op
         }
         explicit => explicit,
     };
-    let source = if from == "auto" { detect_language(&input.text) } else { from };
     let read = input.origin != "input" || input.mode == "read" || reading.is_some();
     let write = input.mode == "write";
-    let fallback = if write || (!read && source == lang) { pair } else { lang };
+    let context = p.model() && input.mode != "single";
+    let prior =
+        reading.filter(|_| context).map(|r| context_window(&r.lines, &input.text)).unwrap_or_default();
+    let units = prepare(&input.text, prior.at, p.index());
     let to = if !input.to.is_empty() {
         input.to.as_str()
     } else if let Some(r) = reading.filter(|r| !r.to.is_empty()) {
         &r.to
     } else if !s.to.is_empty() && s.to != "auto" {
         &s.to
+    } else if write || (!read && (from == lang || from == "auto" && crate::text::document_language(&units) == lang)) {
+        pair
     } else {
-        fallback
+        lang
     };
-    let context = p.model() && input.mode != "single";
-    let prior =
-        reading.filter(|_| context).map(|r| context_window(&r.lines, &input.text)).unwrap_or_default();
+    let translatable = units.iter().any(|u| !u.fixed);
+    let context = context && translatable;
+    let book = input.mode == "book" && translatable;
+    let matched = if context || book { unit_terms(&units, terms) } else { Vec::new() };
+    let mode_note = if book && terms.is_empty() {
+        Some(ModeNote::NoBook)
+    } else if book && matched.is_empty() {
+        Some(ModeNote::NoMatch)
+    } else if book && !context {
+        Some(ModeNote::PlainBook)
+    } else if write && translatable && !p.model() {
+        Some(ModeNote::PlainWrite)
+    } else {
+        None
+    };
     let link = reading
+        .filter(|_| context)
         .filter(|_| !prior.used.is_empty())
         .map(|r| Link { session: r.session.clone(), lines: prior.used });
     Edition {
@@ -65,20 +82,21 @@ pub fn plan(input: &Input, s: &Settings, p: &Source, terms: &[Term], reading: Op
         from_ocr: input.origin == "ocr",
         from: from.into(),
         to: to.into(),
-        units: prepare(&input.text, prior.at, p.index()),
+        terms: if context { matched } else { Vec::new() },
+        mode_note,
+        units,
         isolated: input.mode == "single",
         context_kind: if reading.is_some() { "reading".into() } else { String::new() },
         continuous: reading.is_some() || input.mode == "read",
         task: if write { "write".into() } else { "translate".into() },
-        references: prior.references,
+        references: if context { prior.references } else { Vec::new() },
         link,
-        terms: if context { match_terms(&input.text, terms) } else { Vec::new() },
         ..Default::default()
     }
 }
 
 pub fn prepare(text: &str, at: Option<usize>, batch: bool) -> Vec<Unit> {
-    let mut units: Vec<_> = split_text(text)
+    let mut units: Vec<_> = split_blocks(text, batch)
         .into_iter()
         .map(|part| Unit {
             rev: uid(),
@@ -113,7 +131,7 @@ pub fn prepare(text: &str, at: Option<usize>, batch: bool) -> Vec<Unit> {
         if !head.is_empty() && !tail.is_empty() {
             tail[0].continues = true;
             head.extend(tail);
-            if head.iter().all(|u| u.pending) && plan_group(&head, false).0 == head.len() {
+            if head.iter().all(|u| u.pending) && plan_group(&head, false, false).0 == head.len() {
                 return head;
             }
         }
@@ -159,10 +177,12 @@ pub fn detect_codes(drafts: &mut [Edition], sources: &[Source], allow_blocks: bo
             // 只有独立的下划线名称可以自动送译，完整调用、围栏和路径继续保留。
             Detected::Name(code::snake_name(&unit.source)?)
         } else if e.from_ocr && allow_blocks {
-            if protect(&unit.source).text != unit.source {
+            let kind = code::detect(&unit.source)?;
+            // 字段只取已辨明的类型名和字段名；其余模式仍须整块不含受保护材料。
+            if !matches!(kind, Detected::Fields { .. }) && protect(&unit.source).text != unit.source {
                 return None;
             }
-            code::detect(&unit.source)?
+            kind
         } else {
             Detected::Name(code::name(&unit.source, e.from_ocr)?)
         };
@@ -176,10 +196,12 @@ pub fn detect_codes(drafts: &mut [Edition], sources: &[Source], allow_blocks: bo
         let Some((i, kind)) = &detected else { continue };
         e.code = match kind {
             Detected::Name(words) => Some(name_request(&mut e.units[*i], words, false)),
-            Detected::Fields(_) if p.general() => Some(CodeReading::Fields),
+            Detected::Fields { declarations, .. } if p.general() => {
+                Some(CodeReading::Fields { declarations: declarations.clone() })
+            }
             Detected::Calls(_) if p.general() => Some(CodeReading::Calls),
-            Detected::Fields(Some(part)) | Detected::Calls(Some(part)) if p.provider == "microsoft" => {
-                Some(CodeReading::Direct { words: part.text.clone(), note: part.note.clone() })
+            Detected::Fields { direct: Some(part), .. } | Detected::Calls(Some(part)) if p.provider == "microsoft" => {
+                Some(CodeReading::Direct { words: part.text.clone(), gap: part.gap.clone() })
             }
             _ => None,
         };
@@ -222,7 +244,28 @@ pub fn enable_fixed_name(e: &mut Edition) -> Option<String> {
 }
 
 pub fn parts_text(e: &Edition) -> String {
-    e.units.iter().filter(|u| !u.pending).flat_map(|u| [u.before.as_str(), u.text.as_str()]).collect()
+    if !e.units.iter().any(|u| !u.fixed && !u.pending) {
+        return String::new();
+    }
+    let mut parts = String::new();
+    let mut gap = false;
+    for u in &e.units {
+        if u.pending {
+            gap = true;
+            continue;
+        }
+        // 并发时缺口右边也可能已有译文。复制不能把两半拼成一句，也不夹带预览标记。
+        if gap && !parts.is_empty() {
+            let breaks = u.before.chars().filter(|&ch| ch == '\n').count();
+            for _ in breaks..2 {
+                parts.push('\n');
+            }
+        }
+        gap = false;
+        parts.push_str(&u.before);
+        parts.push_str(&u.text);
+    }
+    parts
 }
 
 // 缺段两侧的译文不能看起来像一句完整的话。缺口标记只用于预览，不进入译文、复制或请求。
@@ -258,21 +301,13 @@ pub fn describe_failure(message: &str, zh: bool) -> String {
     } else if message == "Unseparated readings" {
         tr(
             zh,
-            "两种读法未能分开。请单译本句或选中两句合译。",
-            "Readings not separated. Translate alone or combine explicitly.",
+            "两种读法未能分开。可重试，或不带前文单译本句。",
+            "Readings not separated. Retry or translate without context.",
         )
     } else if message.contains("protected markers") {
         tr(zh, "这段的格式或占位符有变化，已保留原文。", "Formatting or placeholders changed. Source kept.")
     } else if message.starts_with("Translation incomplete") {
         tr(zh, "响应中断，保留已完成的部分。", "Response interrupted. Finished sections are safe.")
-    } else if message.contains("HTTP 429") {
-        tr(zh, "请求过于频繁，请稍后重试。", "Rate limited. Retry later.")
-    } else if let Some(status) = re!(r"HTTP [0-9]{3}").find(message) {
-        return format!(
-            "{} · {}",
-            status.as_str(),
-            tr(zh, "服务未能完成翻译", "Provider could not complete the request")
-        );
     } else if re!(r"(?i)timeout|timed out|超时").is_match(message) {
         tr(zh, "请求超时，稍后可重试。", "Timed out. Retry later.")
     } else {
@@ -289,23 +324,37 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or("")
 }
 
+fn has_description(work: &[Unit]) -> bool {
+    work.get(1).is_some_and(|next| {
+        next.pending
+            && !next.before.is_empty()
+            && next.before.trim().is_empty()
+            && item_parts(first_line(&next.source)).is_none()
+            && !next.source.contains(['|', '\t'])
+            && len16(&work[0].source) + len16(&next.source) <= BLOCK_LIMIT
+    })
+}
+
 // 覆盖的原文范围包括中间的固定块，真正发给模型的段落不包括它们。
-fn plan_group(work: &[Unit], long_form: bool) -> (usize, Vec<Protected>) {
+fn plan_group(work: &[Unit], long_form: bool, names: bool) -> (usize, Vec<Protected>) {
     let (budget, separator) = if long_form { (9_600, 32) } else { (BLOCK_LIMIT, 16) };
     let mut sections = Vec::new();
     let (mut count, mut size, mut offset) = (1, 0, 0);
     for (i, unit) in work.iter().enumerate() {
-        if long_form && unit.fixed {
+        if long_form && unit.fixed && !names {
             continue;
         }
-        let source = unit.source.as_str();
-        if !unit.pending
-            || (!long_form && sections.len() == 8)
-            || source.contains("[[LX")
-            || item_parts(first_line(source)).is_some()
-        {
+        if !unit.pending || (!long_form && sections.len() == 8) || unit.source.contains("[[LX") {
             break;
         }
+        let source = if names {
+            let Some((name, _)) = item_parts(&unit.source) else { break };
+            if has_description(&work[i..]) { break; }
+            name
+        } else {
+            if item_parts(first_line(&unit.source)).is_some() { break; }
+            unit.source.as_str()
+        };
         // 段落标记和行内标记分别编号。按替换后的实际请求估算预算，长链接不占原文长度。
         let section = protect_at(source, offset);
         if !long_form && section.text != source {
@@ -369,7 +418,7 @@ pub fn next(
         at += offset;
         let mut group = packet(e, p, at, long_form, zh);
         // 手动续译、换源和跨过已完成的缺口都不能顺带重发范围外的旧段。
-        if long_form && !e.isolated && !prior.is_empty() && prior.end == at {
+        if long_form && !e.separate && !e.isolated && !prior.is_empty() && prior.end == at {
             group.request.preceding = passage_context(&e.units[prior.clone()], &group.request.text);
         }
         at += group.revs.len();
@@ -385,37 +434,25 @@ fn packet(e: &Edition, p: &Source, index: usize, long_form: bool, zh: bool) -> P
     let work = &e.units[index..];
     let source = work[0].source.as_str();
     let line = first_line(source);
-    let item = if p.index() && e.task == "translate" { item_parts(line) } else { None };
+    let item = if p.index() && e.task == "translate" && (!e.separate || source == line) {
+        item_parts(line)
+    } else { None };
     let batch = p.index() && !e.separate;
-    let separate_title = batch
-        && item.is_some()
-        && line == source
-        && work.get(1).is_some_and(|next| {
-            next.pending
-                && !next.before.is_empty()
-                && next.before.trim().is_empty()
-                && item_parts(first_line(&next.source)).is_none()
-                && !next.source.contains(['|', '\t'])
-                && len16(source) + len16(&next.source) <= BLOCK_LIMIT
-        });
+    let separate_title = batch && item.is_some() && line == source && has_description(work);
     let (count, sections) = if separate_title {
         (2, Vec::new())
-    } else if batch && item.is_none() {
-        plan_group(work, long_form)
+    } else if batch && (item.is_none() || line == source) {
+        plan_group(work, long_form, item.is_some())
     } else {
         (1, Vec::new())
     };
     let group = &work[..count];
-    let originals = if separate_title {
-        format!("{source}{}{}", work[1].before, work[1].source)
-    } else {
-        group.iter().filter(|u| !u.fixed).map(|u| u.source.as_str()).collect::<Vec<_>>().join("\n")
-    };
-
     // 只有本篇首个实译组带上屏原文。手工添加的参考不受此限制。
     let omit_reading = e.link.is_some() && e.units[..index].iter().any(|u| !u.fixed);
     let mut references = if omit_reading { Vec::new() } else { e.references.clone() };
-    let mut purpose = if item.is_some() || !references.is_empty() && e.context_kind.is_empty() {
+    let mut purpose = if item.is_some() {
+        "item"
+    } else if !references.is_empty() && e.context_kind.is_empty() {
         "context"
     } else if !references.is_empty() {
         &e.context_kind
@@ -424,14 +461,13 @@ fn packet(e: &Edition, p: &Source, index: usize, long_form: bool, zh: bool) -> P
     };
     let (text, body, can_preview) = if let Some(reading) = &e.code {
         // 名称只送拆词后的材料。字段和调用的释义需要原文，但不把完整代码交给独立解读入口。
-        let (kind, material) = match reading {
-            CodeReading::Name { words, .. } => ("code_name", words.as_str()),
-            CodeReading::Fields => ("code_fields", source),
-            CodeReading::Calls => ("code_calls", source),
-            CodeReading::Direct { words, .. } => ("code_terms", words.as_str()),
+        purpose = match reading {
+            CodeReading::Name { .. } => "code_name",
+            CodeReading::Fields { .. } => "code_fields",
+            CodeReading::Calls => "code_calls",
+            CodeReading::Direct { .. } => "code_terms",
         };
-        purpose = kind;
-        let packet = protect(material);
+        let packet = protect(reading.material().unwrap_or(source));
         let text = packet.text.clone();
         let body = Body::Single { packet, paired: false, suffix: None, description: None };
         (text, body, true)
@@ -449,7 +485,11 @@ fn packet(e: &Edition, p: &Source, index: usize, long_form: bool, zh: bool) -> P
             .into_iter()
             .next()
             .unwrap_or_else(|| protect(item.map_or(source, |(name, _)| name)));
-        let explanation = if item.is_some() { originals[line.len()..].trim() } else { "" };
+        let explanation = if separate_title {
+            work[1].source.trim()
+        } else if item.is_some() {
+            source[line.len()..].trim()
+        } else { "" };
         let description = (!explanation.is_empty()).then(|| protect(explanation));
         let combined =
             if p.index() && e.units.len() == 1 && e.context_kind == "reading" && packet.text == source {
@@ -490,7 +530,7 @@ fn packet(e: &Edition, p: &Source, index: usize, long_form: bool, zh: bool) -> P
             task: e.task.clone(),
             purpose: purpose.into(),
             references,
-            terms: match_terms(&originals, &e.terms),
+            terms: unit_terms(group, &e.terms),
             tone: e.tone.clone(),
             ..Default::default()
         },
@@ -506,6 +546,14 @@ fn split_pair<'a>(text: &'a str, marker: &str) -> Option<(&'a str, &'a str)> {
     let (first, second) = text.split_once(marker)?;
     let (first, second) = (first.trim(), second.trim());
     (!first.is_empty() && !second.is_empty() && !second.contains(marker)).then_some((first, second))
+}
+
+fn restore_quantity(title: &str, suffix: &str) -> Result<String, &'static str> {
+    let name = re!(r"\s*[×✕]\s*[0-9]+\s*$").replace(title, "");
+    if name.trim().is_empty() {
+        return Err("Empty translation");
+    }
+    Ok(format!("{name}{suffix}"))
 }
 
 // 名称和独立读法都只有一行。看见完整分隔符前，不把下一行归到第一段。
@@ -569,11 +617,52 @@ impl Packet {
         }
     }
 
-    pub fn grouped(&self) -> bool {
-        matches!(self.body, Body::Group(_))
+    // 只有服务已明确报超长才细分，仍由用户选择是否续译。保留原段身份，以便其它
+    // 版本中的同一缺段也能随续译落位。双读法、表格和代码等不能任意拆开。
+    pub fn reduce_on_retry(&self, e: &mut Edition) -> bool {
+        if self.revs.len() > 1 || matches!(self.body, Body::Single { description: Some(_), .. }) {
+            e.separate = true;
+            return true;
+        }
+        let Some(at) = self.locate(e) else { return false };
+        if e.code.is_some() || matches!(self.body, Body::Single { paired: true, .. } | Body::Single { suffix: Some(_), .. }) {
+            return false;
+        }
+        let unit = &mut e.units[at];
+        let Some((left, gap, right)) = crate::text::retry_halves(&unit.source) else { return false };
+        if !e.terms.is_empty() && crate::text::match_terms(&unit.source, &e.terms).iter().any(|term| {
+            crate::text::match_terms(left, std::slice::from_ref(term)).is_empty()
+                && crate::text::match_terms(right, std::slice::from_ref(term)).is_empty()
+        }) {
+            return false;
+        }
+        let tail = Unit {
+            rev: uid(),
+            split_from: unit.rev.clone(),
+            source: right.to_owned(),
+            before: gap.to_owned(),
+            pending: true,
+            failed: true,
+            no_context: e.link.is_some(),
+            ..Default::default()
+        };
+        unit.source.truncate(left.len());
+        unit.qualifier.take();
+        e.units.insert(at + 1, tail);
+        e.separate = true;
+        true
     }
 
     pub fn preview(&self, e: &Edition, partial: &str) -> Option<String> {
+        self.render_draft(e, partial, true)
+    }
+
+    pub fn fragment(&self, e: &Edition, partial: &str) -> Option<String> {
+        // 已完成的包由正文单独展示。错误页只取中断这一包，同样必须先还原格式和段落。
+        self.render_draft(e, partial, false)
+    }
+
+    fn render_draft(&self, e: &Edition, partial: &str, include_prior: bool) -> Option<String> {
         if !self.show_fragment || partial.trim().is_empty() {
             return None;
         }
@@ -581,6 +670,13 @@ impl Packet {
         if e.units[..index].iter().any(|u| u.pending) {
             return None;
         }
+        let formatted;
+        let partial = if self.request.text.contains("[[LX") {
+            formatted = canonical_markers(partial, true);
+            formatted.as_ref()
+        } else {
+            partial
+        };
         let mut text = String::new();
         let mut seam = None;
         let mut push = |unit: &Unit, value: &str| {
@@ -590,8 +686,10 @@ impl Packet {
             text.push_str(&unit.before);
             text.push_str(value);
         };
-        for unit in &e.units[..index] {
-            push(unit, &unit.text);
+        if include_prior {
+            for unit in &e.units[..index] {
+                push(unit, &unit.text);
+            }
         }
         let work = &e.units[index..index + self.revs.len()];
         match &self.body {
@@ -605,7 +703,13 @@ impl Packet {
                     if unit.fixed {
                         push(unit, &unit.text);
                     } else {
-                        push(unit, &parts.next()?);
+                        let part = parts.next()?;
+                        if self.request.purpose == "item" && parts.len() > 0 {
+                            let (_, suffix) = item_parts(&unit.source)?;
+                            push(unit, &restore_quantity(&part, suffix).ok()?);
+                        } else {
+                            push(unit, &part);
+                        }
                     }
                 }
             }
@@ -652,6 +756,9 @@ impl Packet {
             Body::Single { packet, .. } => push(&work[0], &packet.preview(partial)?),
         }
         if e.from_ocr && e.units.iter().skip(1).any(|u| u.continues) {
+            if !include_prior && e.units[..index].iter().any(|u| u.continues) {
+                return Some(text.trim_start().to_owned());
+            }
             // 书签可能就在当前流式组内。没有越过书签时，只收到了上屏重合的内容。
             let (old, fresh) = text.split_at(seam?);
             let label = tr(self.zh, "从这里接读", "Continue here");
@@ -697,6 +804,13 @@ impl Packet {
         translated: &str,
     ) -> Result<(Vec<Unit>, Option<String>), &'static str> {
         let work = &e.units[index..index + self.revs.len()];
+        let formatted;
+        let translated = if self.request.text.contains("[[LX") {
+            formatted = canonical_markers(translated, false);
+            formatted.as_ref()
+        } else {
+            translated
+        };
         let strict = e.to == "en" && e.task == "write";
         let mut built = Vec::new();
         let add =
@@ -708,7 +822,12 @@ impl Packet {
                     if unit.fixed {
                         built.push(unit.clone());
                     } else {
-                        add(&mut built, unit, &parts.next().ok_or(MISALIGNED)?);
+                        let mut part = parts.next().ok_or(MISALIGNED)?;
+                        if self.request.purpose == "item" {
+                            let (_, suffix) = item_parts(&unit.source).ok_or(MISALIGNED)?;
+                            part = restore_quantity(&part, suffix)?;
+                        }
+                        add(&mut built, unit, &part);
                     }
                 }
                 return Ok((built, None));
@@ -723,8 +842,7 @@ impl Packet {
             (translated, None)
         };
         let (name, detail) = if let Some(description) = description {
-            let error = if work.len() > 1 { MISALIGNED } else { MARKER_ERROR };
-            let (name, part) = split_pair(primary, "[[LXTITLE]]").ok_or(error)?;
+            let (name, part) = split_pair(primary, "[[LXTITLE]]").ok_or(MISALIGNED)?;
             (name, description.restore(part)?)
         } else {
             (primary, String::new())
@@ -734,8 +852,7 @@ impl Packet {
             return Err("Empty translation");
         }
         if let Some(suffix) = suffix {
-            result = re!(r"\s*[×✕]\s*[0-9]+\s*$").replace(&result, "").into_owned();
-            result.push_str(suffix);
+            result = restore_quantity(&result, suffix)?;
         }
         if !work.iter().any(|u| u.source.contains("[[LX"))
             && (result.contains("[[LX")
@@ -745,14 +862,8 @@ impl Packet {
             return Err(MARKER_ERROR);
         }
         let first = &work[0];
-        if let Some(reading) = &e.code {
-            // 释义不是逐句翻译。整块沿用原段身份，避免误配字段，也不让缺项说明变成一段新原文。
-            if let CodeReading::Direct { note, .. } = reading {
-                if !note.is_empty() {
-                    result.push('\n');
-                    result.push_str(note);
-                }
-            }
+        if e.code.is_some() {
+            // 释义不是逐句翻译。整块沿用原段身份，缺项说明由预览单独显示。
             built.push(Unit {
                 rev: first.rev.clone(),
                 before: first.before.clone(),
@@ -786,7 +897,7 @@ impl Packet {
             add(&mut built, explanation, &detail);
             if !e.isolated {
                 let keys = built[begin..].iter().map(|u| u.rev.clone()).collect();
-                built[begin - 1].usage = Some(Usage { keys, text: explanation.source.clone() });
+                built[begin - 1].usage = Some(Usage { keys, text: crate::text::usage_context(&explanation.source) });
             }
         }
         Ok((built, alternative))

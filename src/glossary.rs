@@ -1,9 +1,8 @@
 use crate::desk::{Edit, Focus};
 use crate::domain::{tr, Source, Term};
 use crate::storage::Notebook;
-use crate::text::match_terms;
 use crate::ui::{choice, field, value, Action, Outcome, Row, Values};
-use crate::{host, App};
+use crate::{host, pages::jump, text::term_key, App};
 use serde_json::Value;
 use std::collections::HashSet;
 use wox_plugin::{Context, RefreshQueryParam, WoxApi};
@@ -51,6 +50,18 @@ fn same(a: &Term, b: &Term) -> bool {
     a.book == b.book && a.source == b.source && a.target == b.target && a.note == b.note
 }
 
+fn same_sense(a: &Term, b: &Term) -> bool {
+    a.book == b.book && a.target == b.target && a.note == b.note && term_key(&a.source) == term_key(&b.source)
+}
+
+fn unique_work(book: &Notebook, name: &str, zh: bool) -> Outcome {
+    let key = term_key(name);
+    if !key.is_empty() && works(book).iter().any(|name| term_key(name) == key) {
+        return Err(tr(zh, "作品已存在，请直接选择该作品添加词条。", "Work already exists. Select it to add a term.").into());
+    }
+    Ok(())
+}
+
 fn find_old(zh: bool, terms: &[Term], old: &Term) -> Result<usize, String> {
     terms
         .iter()
@@ -66,7 +77,7 @@ fn save(app: &mut App, c: &Context, term: Term, old: Option<&Term>, enable: bool
     }
     // 同名词可按作品、译法和条件区分义项。表单打开后若原项已变，不按旧行号覆盖。
     let index = old.map(|v| find_old(zh, &book.books, v)).transpose()?;
-    if book.books.iter().enumerate().any(|(i, t)| index != Some(i) && same(t, &term)) {
+    if book.books.iter().enumerate().any(|(i, t)| index != Some(i) && same_sense(t, &term)) {
         return Err(tr(zh, "该义项已保存。", "This entry is already saved.").into());
     }
     let active = if enable { term.book.clone() } else { book.book.clone() };
@@ -161,6 +172,9 @@ fn edit(zh: bool, name: &str, old: Option<&Term>) -> Action {
     Action::form(label, form, move |app, c, _, v| {
         let work = if name.is_empty() { value(v, "book") } else { &name };
         let activate = name.is_empty() && value(v, "activate") == "enable";
+        if name.is_empty() {
+            unique_work(&app.book, work, zh)?;
+        }
         save(app, c, term_from(v, work), old.as_ref(), activate)?;
         refresh(c);
         Ok(())
@@ -216,10 +230,11 @@ impl App {
             "在 /terms 后输入作品名、原词、译法或条件筛选。",
             "Filter after /terms by work, term, translation or condition.",
         );
-        let keywords: Vec<_> = filter.split_whitespace().map(str::to_lowercase).collect();
+        let query = term_key(filter);
+        let keywords: Vec<_> = query.split_whitespace().collect();
         let matches = |text: &str| {
-            let text = text.to_lowercase();
-            keywords.iter().all(|k| text.contains(k.as_str()))
+            let text = term_key(text);
+            keywords.iter().all(|k| text.contains(k))
         };
         let mut body = format!("{}\n\n{hint}", sharing(zh));
         if book.reading.as_ref().is_some_and(|r| !r.terms.is_empty()) {
@@ -260,32 +275,55 @@ impl App {
                 .score(990),
             );
         }
+        // 筛选和排序覆盖全部词条，昂贵的编辑表单及回调只为当前页创建。
+        const SIZE: usize = 30;
+        enum Hit<'a> {
+            Work(String),
+            Term(&'a Term, Option<&'a str>),
+        }
+        let mut hits = Vec::new();
         for name in works(book) {
-            if name == book.book || !matches(&name) {
-                continue;
+            if name != book.book && (keywords.is_empty() || matches(&name)) {
+                hits.push((950, Hit::Work(name)));
             }
-            rows.push(
-                Row::new(
-                    format!("{}{name}", tr(zh, "启用 · ", "Enable · ")),
-                    tr(zh, "切换作品 · 下次命中时发送", "Switch work · Send matches next time"),
-                )
-                .body(sharing(zh))
-                .actions(vec![enable(zh, &name), edit(zh, &name, None)])
-                .score(950),
-            );
         }
         let temporary = book
             .reading
             .iter()
             .flat_map(|lane| lane.terms.iter().map(move |t| (t, Some(lane.session.as_str()))));
-        let mut found = false;
         for (term, lane) in temporary.chain(book.books.iter().map(|t| (t, None))) {
             let owner = if lane.is_some() { tr(zh, "本段连读", "Current reading") } else { &term.book };
-            if !matches(&format!("{owner} {} {} {}", term.source, term.target, term.note)) {
-                continue;
+            let mut score = if lane.is_some() { 910 } else if owner == book.book { 900 } else { 800 };
+            if !keywords.is_empty() {
+                if !matches(&format!("{owner} {} {} {}", term.source, term.target, term.note)) {
+                    continue;
+                }
+                score += if term_key(&term.source) == query || term_key(&term.target) == query { 600 } else { 300 };
             }
+            hits.push((score, Hit::Term(term, lane)));
+        }
+        hits.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+        let total = hits.len();
+        let start = self.list_offset.min(total.saturating_sub(1) / SIZE * SIZE);
+        for (score, hit) in hits.into_iter().skip(start).take(SIZE) {
+            let (term, lane) = match hit {
+                Hit::Term(term, lane) => (term, lane),
+                Hit::Work(name) => {
+                    rows.push(
+                        Row::new(
+                            format!("{}{name}", tr(zh, "启用 · ", "Enable · ")),
+                            tr(zh, "切换作品 · 下次命中时发送", "Switch work · Send matches next time"),
+                        )
+                        .body(sharing(zh))
+                        .actions(vec![enable(zh, &name), edit(zh, &name, None)])
+                        .score(score),
+                    );
+                    continue;
+                }
+            };
+            let owner = if lane.is_some() { tr(zh, "本段连读", "Current reading") } else { &term.book };
             let title = format!("{} → {}", term.source, term.target);
-            let (actions, status, score) = if let Some(session) = lane {
+            let (actions, status) = if let Some(session) = lane {
                 (
                     reading_row(zh, session, term),
                     tr(
@@ -293,7 +331,6 @@ impl App {
                         "仅在本段连读中随命中发送，结束连读时清除。",
                         "Sent on matches only in this reading. Cleared when reading ends.",
                     ),
-                    910,
                 )
             } else {
                 let mut actions = vec![
@@ -305,7 +342,7 @@ impl App {
                 }
                 actions.push(delete(zh, &title, term));
                 if owner == book.book {
-                    (actions, sharing(zh), 900)
+                    (actions, sharing(zh))
                 } else {
                     (
                         actions,
@@ -314,7 +351,6 @@ impl App {
                             "此作品未启用，词条不会随原文发送。",
                             "This work is off. Its terms are not sent.",
                         ),
-                        800,
                     )
                 }
             };
@@ -326,9 +362,16 @@ impl App {
                 .collect::<Vec<_>>()
                 .join("\n\n");
             rows.push(Row::new(title, detail).body(body).actions(actions).score(score));
-            found = true;
+        }
+        let range = format!("{}–{} / {total}", start + 1, total.min(start + SIZE));
+        if start + SIZE < total {
+            rows.push(jump(tr(zh, "下一页", "Next page"), &range, start + SIZE).score(750));
+        }
+        if start > 0 {
+            rows.push(jump(tr(zh, "上一页", "Previous page"), &range, start.saturating_sub(SIZE)).score(740));
         }
         if !filter.is_empty() {
+            let found = total > 0 || !book.book.is_empty() && matches(&book.book);
             let title = if found {
                 tr(zh, "清除筛选", "Clear filter")
             } else {
@@ -341,6 +384,7 @@ impl App {
                     .score(if found { 700 } else { 1100 }),
             );
         }
+        rows.sort_by_key(|row| std::cmp::Reverse(row.score));
         rows
     }
 
@@ -358,7 +402,7 @@ impl App {
             tr(zh, "只改本次 · 发送选段和词条重译", "Once · send selection and term to retranslate").to_owned();
         if let Some(p) = alternate {
             once.push_str(" · ");
-            once.push_str(&p.name);
+            once.push_str(&p.site);
         }
         let provider = alternate.map(|p| p.id.clone());
         let mut scopes = vec![("once".into(), once)];
@@ -397,7 +441,6 @@ impl App {
             "once",
         ));
         form.push(field("book", tr(zh, "作品名（仅新建时填）", "Work name (new only)"), "", 1));
-        let source = source.to_owned();
         let focus = focus.clone();
         vec![Action::form(
             tr(zh, "指定译名或称谓", "Set a term or form of address"),
@@ -419,14 +462,6 @@ impl App {
                 }
                 match scope {
                     "once" => {
-                        if match_terms(&source, std::slice::from_ref(&term)).is_empty() {
-                            return Err(tr(
-                                zh,
-                                "所选原文中未找到此词。",
-                                "Term not found in this selection.",
-                            )
-                            .into());
-                        }
                         app.revise(
                             c,
                             id,
@@ -445,7 +480,7 @@ impl App {
                             )
                             .into());
                         };
-                        if !reading.terms.iter().any(|t| same(t, &term)) {
+                        if !reading.terms.iter().any(|t| same_sense(t, &term)) {
                             reading.terms.push(term);
                         }
                         host::notice(
@@ -458,12 +493,10 @@ impl App {
                         );
                         Ok(())
                     }
-                    "new" if works(&app.book).contains(&term.book) => Err(tr(
-                        zh,
-                        "作品已存在，请直接选择。",
-                        "This work already exists. Select it instead.",
-                    )
-                    .into()),
+                    "new" => {
+                        unique_work(&app.book, &term.book, zh)?;
+                        save(app, c, term, None, false)
+                    }
                     _ => save(app, c, term, None, false),
                 }
             },

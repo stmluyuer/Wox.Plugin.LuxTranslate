@@ -1,4 +1,4 @@
-use crate::domain::Term;
+use crate::domain::{Term, Unit};
 use icu_segmenter::{SentenceSegmenter, WordSegmenter};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,9 +18,9 @@ mod risks;
 mod tokens;
 
 pub use context::*;
-pub use risks::quality_notes;
+pub use risks::{edition_notes, quality_notes};
 pub use tokens::copyable_locations;
-pub(crate) use tokens::{grouped_parts, protect, protect_at, split_text, Protected, BLOCK_LIMIT, MARKER_ERROR};
+pub(crate) use tokens::{canonical_markers, grouped_parts, protect, protect_at, retry_halves, split_blocks, split_text, Protected, BLOCK_LIMIT, MARKER_ERROR};
 
 pub fn len16(text: &str) -> usize {
     text.encode_utf16().count()
@@ -125,7 +125,20 @@ pub(crate) fn align_text<'a>(source: &'a str, translation: &'a str) -> Vec<(&'a 
         return whole();
     }
     let right = sentences(translation);
+    // 分句器不知道反引号或占位符范围。若切点落在保护项内，下一次单句重译会泄出其内部文字。
+    let crosses = |text: &str, parts: &[&str]| {
+        let mut ranges = tokens::spans(text, false).peekable();
+        let mut at = 0;
+        parts.iter().any(|part| {
+            at += part.len();
+            while ranges.peek().is_some_and(|r| r.end <= at) {
+                ranges.next();
+            }
+            ranges.peek().is_some_and(|r| r.start < at)
+        })
+    };
     if left.len() != right.len()
+        || crosses(source, &left) || crosses(translation, &right)
         || left
             .iter()
             .zip(&right)
@@ -143,6 +156,22 @@ pub(crate) fn align_text<'a>(source: &'a str, translation: &'a str) -> Vec<(&'a 
     left.into_iter().zip(right).collect()
 }
 
+// 用途说明是自动复用的参考，不等同于用户主动输入的补充文字。只引用首译时可见的正文。
+pub(crate) fn usage_context(source: &str) -> String {
+    let mut out = String::new();
+    for part in split_text(source) {
+        out.push_str(&part.before);
+        if part.literal || part.text.contains("[[LX") {
+            if !part.text.trim().is_empty() {
+                out.push('…');
+            }
+        } else {
+            out.push_str(&tokens::replace_spans(&part.text, part.text.contains(['|', '\t']), |_| "…".into()));
+        }
+    }
+    if out.chars().any(char::is_alphabetic) { out.trim().to_owned() } else { String::new() }
+}
+
 fn bounded(ch: Option<char>) -> bool {
     let Some(ch) = ch else {
         return false;
@@ -151,15 +180,37 @@ fn bounded(ch: Option<char>) -> bool {
         && re!(r"[\p{L}\p{M}\p{N}_]").is_match(ch.encode_utf8(&mut [0; 4]))
 }
 
+pub(crate) fn term_key(text: &str) -> String {
+    let normalized = text.nfkc().collect::<String>().to_lowercase();
+    normalized.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub(crate) fn unit_terms(units: &[Unit], terms: &[Term]) -> Vec<Term> {
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let mut prose = String::new();
+    for u in units.iter().filter(|u| !u.fixed) {
+        prose.push_str(&tokens::term_material(&u.source));
+        prose.push('\0');
+    }
+    matching(&prose, terms)
+}
+
 pub fn match_terms(source: &str, terms: &[Term]) -> Vec<Term> {
     if terms.is_empty() {
         return Vec::new();
     }
-    let plain = tokens::plain(source).nfkc().collect::<String>().to_lowercase();
+    matching(&tokens::term_material(source), terms)
+}
+
+fn matching(prose: &str, terms: &[Term]) -> Vec<Term> {
+    let plain = term_key(prose);
+    // 先匹配全文，再按每个请求的实译范围筛选。不能在这里截前几条，挤掉后文独有的术语。
     terms
         .iter()
         .filter(|term| {
-            let needle = term.source.trim().nfkc().collect::<String>().to_lowercase();
+            let needle = term_key(&term.source);
             if needle.is_empty() || term.target.trim().is_empty() {
                 return false;
             }
@@ -178,7 +229,6 @@ pub fn match_terms(source: &str, terms: &[Term]) -> Vec<Term> {
             }
             false
         })
-        .take(6)
         .cloned()
         .collect()
 }

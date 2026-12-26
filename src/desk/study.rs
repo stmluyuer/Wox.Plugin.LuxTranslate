@@ -1,7 +1,7 @@
 use super::Focus;
 use crate::{
     domain::{tr, Edition, Request, Source},
-    engine, host,
+    engine, host, native::Lookup,
     revisions::scope_of,
     runtime::Single,
     text::{byte_at, len16, select_occurrence, word_occurrences, Occurrence},
@@ -87,10 +87,34 @@ fn recipients(sources: &[&Source], label: &str) -> (Value, Vec<(String, String)>
     (choice("provider", label, &labels, &labels[0].0), identities)
 }
 
+// 全文可以由不同方向的局部修订组成。词的起点与 Wox 共用 UTF-16 偏移，
+// 每段前的换行和缩进也占位置，不能按字节或先搜索同名词。
+fn word_scope<'a>(e: &'a Edition, section: Option<usize>, at: usize) -> &'a Edition {
+    let unit = if let Some(i) = section {
+        e.units.get(i)
+    } else {
+        let mut end = 0;
+        e.units.iter().find(|u| {
+            end += len16(&u.before) + len16(&u.source);
+            at < end
+        })
+    };
+    unit.and_then(|u| u.scope.as_deref()).unwrap_or(e)
+}
+
 fn word_request(hit: Occurrence, scope: &Edition, general: bool) -> Request {
+    let from = if scope.from == "auto"
+        && crate::text::re!(r"^\p{Han}+$").is_match(&hit.word)
+        && crate::text::re!(r"[\p{Hiragana}\p{Katakana}]").is_match(&hit.sentence)
+    {
+        // “手紙”单独看像中文，已有原句中的假名足以确定日语读音。
+        "ja".into()
+    } else {
+        scope.from.clone()
+    };
     Request {
         text: hit.word,
-        from: scope.from.clone(),
+        from,
         to: scope.to.clone(),
         task: if general { "word" } else { "translate" }.into(),
         purpose: "word".into(),
@@ -187,11 +211,12 @@ impl App {
             .ok_or(unavailable)?;
         let (_, edition) = self.focused(f)?;
         let (source, translation) = selected(edition, f.section, zh)?;
-        let scope = scope_of(edition, f.section);
         let request = if let Some(choices) = words {
             let hit = choose_word(&source, values, choices, zh)?;
-            word_request(hit, &scope, provider.general())
+            let scope = word_scope(edition, f.section, hit.start);
+            word_request(hit, scope, provider.general())
         } else {
+            let scope = scope_of(edition, f.section);
             let task = value(values, "task");
             if !provider.general() || !matches!(task, "review" | "explain") {
                 return Err(
@@ -213,7 +238,7 @@ impl App {
                 ..Request::default()
             }
         };
-        self.permit(c, std::slice::from_ref(provider))?;
+        let once = self.permit_once(c, provider)?;
         let study = Study {
             focus: f.clone(),
             service: provider.site.clone(),
@@ -227,7 +252,7 @@ impl App {
         if !self.replace(loading) {
             return Ok(());
         }
-        self.start_single(c, id, provider, request, Single::Study(study))
+        self.start_single(c, id, provider, request, Single::Study(study), Some(once))
     }
 
     pub fn study_done(&mut self, id: &str, study: Study, result: Result<String, String>) {
@@ -265,7 +290,7 @@ impl App {
         let ticket = state.lookup_id();
         let unavailable = tr(self.settings.zh, "当前无法查词。", "Lookup unavailable.");
         let prepared = (|| -> Result<_, String> {
-            if !panel.lookup {
+            if panel.lookup == Lookup::Off {
                 return Err(unavailable.into());
             }
             let (_, edition) = self.focused(f)?;
@@ -273,22 +298,33 @@ impl App {
             if source != panel.raw {
                 return Err(unavailable.into());
             }
-            let scope = scope_of(edition, f.section);
-            // 点击原词不能代替新授权。只有当前段本就来自同一已授权服务时才可发给 9B。
+            let scope = word_scope(edition, f.section, hit.start);
+            // 直接点词仅适用于同站且已授权的正文；其他来源必须在选词后单独确认。
             let provider = self
                 .settings
                 .source("index9")
-                .filter(|p| p.origin == scope.origin && self.book.ok(p))
+                .filter(|p| panel.lookup == Lookup::Confirm || p.origin == scope.origin && self.book.ok(p))
                 .ok_or(unavailable)?;
             let current = select_occurrence(&source, hit.start, &hit.word)
                 .filter(|h| h.offset == hit.offset && h.sentence == hit.sentence)
                 .ok_or(unavailable)?;
-            Ok((provider.clone(), word_request(current, &scope, false)))
+            Ok((provider.clone(), word_request(current, scope, false), panel.lookup))
         })();
         match prepared {
-            Ok((provider, request)) => {
+            Ok((provider, request, mode)) => {
+                let once = if mode == Lookup::Confirm {
+                    match self.permit_once(c, &provider) {
+                        Ok(permit) => Some(permit),
+                        Err(reason) => {
+                            self.lookup_done(id, ticket, Err(reason));
+                            return Ok(());
+                        }
+                    }
+                } else {
+                    None
+                };
                 self.redraw(id);
-                self.start_single(c, id, &provider, request, Single::Lookup(ticket))
+                self.start_single(c, id, &provider, request, Single::Lookup(ticket), once)
             }
             Err(reason) => {
                 self.lookup_done(id, ticket, Err(reason));

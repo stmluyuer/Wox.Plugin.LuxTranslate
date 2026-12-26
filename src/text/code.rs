@@ -1,12 +1,14 @@
+use crate::domain::CodeGap;
+
 pub(crate) enum Detected {
     Name(String),
-    Fields(Option<Direct>),
+    Fields { declarations: String, direct: Option<Direct> },
     Calls(Option<Direct>),
 }
 
 pub(crate) struct Direct {
     pub text: String,
-    pub note: String,
+    pub gap: Option<CodeGap>,
 }
 
 // 只切 ASCII 名称。HTTPServer 在 S 前断开，Player2、Vector3 保留编号。
@@ -162,36 +164,55 @@ pub(crate) fn name(source: &str, ocr: bool) -> Option<String> {
 fn fields(lines: &[&str]) -> Option<Detected> {
     let mut phrases = Vec::new();
     let mut skipped = Vec::new();
+    let mut declarations = Vec::new();
     let mut clear_types = 0;
     for line in lines {
-        let row = re!(r"^(?:([a-z ]+) +)?([A-Za-z][A-Za-z0-9_]*) +(_?[A-Za-z][A-Za-z0-9_]*)(?: *= *(?:true|false|null|[-+]?[0-9]+(?:\.[0-9]+)?[fd]?))? *[;；,，]?$")
-            .captures(line)?;
+        // 只认完整声明。类型参数、属性访问器、初始值不参与名称解读，尤其不能
+        // 把形似 HTML 标签的 <Type> 当成要求模型原样输出的占位符。
+        let row = re!(concat!(
+            r"^(?:([a-z \t]+)[ \t]+)?(?:[A-Za-z_][A-Za-z0-9_]*\.)*([A-Za-z][A-Za-z0-9_]*)",
+            r"(<[ \t]*[A-Za-z][A-Za-z0-9_.]*(?:\[\])?\??(?:[ \t]*,[ \t]*[A-Za-z][A-Za-z0-9_.]*(?:\[\])?\??)*[ \t]*>)?",
+            r"((?:\[\])*\??)[ \t]+(_?[A-Za-z][A-Za-z0-9_]*)[ \t]*(\{\})?",
+            r"(?:[ \t]*=[ \t]*(?:true|false|null!?|default!?|\[\]|[-+]?[0-9]+(?:\.[0-9]+)?[fd]?))?[ \t]*[;；,，]?$",
+        )).captures(line)?;
         // OCR 可能拆开修饰词；仅在判断声明结构时合并，不改动待译名称。
-        let modifiers = row.get(1).map_or("", |m| m.as_str()).replace(' ', "");
-        if !re!(r"^(?:private|public|protected|internal|static|readonly|const|final|volatile)*$")
+        let modifiers = row.get(1).map_or("", |m| m.as_str()).replace([' ', '\t'], "");
+        if !re!(r"^(?:private|public|protected|internal|static|readonly|required|const|final|volatile|virtual|override)*$")
             .is_match(&modifiers)
         {
             return None;
         }
         let ty = &row[2];
-        let field = row.get(3)?.as_str();
+        let field = row.get(5)?.as_str();
         let phrase = words(field);
-        let builtin = re!(r"^(?:bool|boolean|byte|char|short|int|long|uint|float|double|decimal|string|var|let)$").is_match(ty);
+        let builtin = re!(r"^(?:bool|boolean|byte|char|short|int|long|uint|float|double|decimal|string|object|var|let)$");
+        let generic = row.get(3).is_some();
+        if let Some(args) = row.get(3) {
+            for arg in args.as_str().trim_matches(['<', '>']).split(',') {
+                let arg = arg.trim().trim_end_matches(['?', '[', ']']);
+                if !builtin.is_match(arg) && !arg.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    return None;
+                }
+            }
+        }
+        let typed = generic || !row[4].is_empty() || row.get(6).is_some();
+        let builtin = builtin.is_match(ty);
         // 单行里「大写词 + 驼峰词」也可能是操作文案，不能单凭词形推断自定义类型。
-        if modifiers.is_empty() && !line.ends_with([';', '；'])
+        if modifiers.is_empty() && !typed && !line.ends_with([';', '；'])
             && (!phrase.contains(' ') || (!builtin && lines.len() == 1 && !line.contains('=')))
         {
             return None;
         }
         if builtin || (ty.starts_with(|c: char| c.is_ascii_uppercase())
-            && (!modifiers.is_empty() || phrase.contains(' ')))
+            && (typed || !modifiers.is_empty() || phrase.contains(' ')))
         {
             clear_types += 1;
         } else if modifiers.is_empty() || !ty.contains(|c: char| c.is_ascii_digit()) {
             return None;
         }
+        declarations.push(format!("{ty} {field};"));
         if uncertain(field) {
-            skipped.push(field);
+            skipped.push(field.to_owned());
         } else {
             phrases.push(phrase);
         }
@@ -201,13 +222,9 @@ fn fields(lines: &[&str]) -> Option<Detected> {
     }
     let direct = (!phrases.is_empty()).then(|| Direct {
         text: phrases.join("; "),
-        note: if skipped.is_empty() {
-            String::new()
-        } else {
-            format!("另有 {} 个名称拼写存疑，未译：{}。", skipped.len(), skipped.join("、"))
-        },
+        gap: (!skipped.is_empty()).then_some(CodeGap::Fields(skipped)),
     });
-    Some(Detected::Fields(direct))
+    Some(Detected::Fields { declarations: declarations.join("\n"), direct })
 }
 
 // 折行的数值可能属于上一个调用，也可能是 OCR 错序；不拼接数值。
@@ -295,7 +312,7 @@ fn calls(lines: &[&str]) -> Option<Detected> {
     }
     let direct = (phrases.len() > 1).then(|| Direct {
         text: phrases.join("; "),
-        note: if partial { "仅译可辨名称，另有内容未识别。".into() } else { String::new() },
+        gap: partial.then_some(CodeGap::Calls),
     });
     Some(Detected::Calls(direct))
 }
@@ -304,6 +321,9 @@ pub(crate) fn detect(source: &str) -> Option<Detected> {
     if let Some(phrase) = name(source, true) {
         return Some(Detected::Name(phrase));
     }
+    // 先收拢自动属性的 get; set;，分号才不会把同一条声明切成三行。
+    let source = re!(r"\{\s*(?:(?:(?:private|protected|internal|public)\s+)?(?:get|set|init)\s*[;；]\s*){1,2}\}")
+        .replace_all(source, "{}");
     let lines: Vec<_> = source.split_inclusive(['\r', '\n', ';', '；'])
         .map(str::trim)
         .filter(|line| !line.is_empty())

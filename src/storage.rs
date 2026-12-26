@@ -1,4 +1,4 @@
-use crate::domain::{now, uid, Edition, Entry, Link, Reading, ReadingLine, Settings, Source, Term};
+use crate::domain::{now, tr, uid, Edition, Entry, Link, Reading, ReadingLine, Settings, Source, Term};
 use crate::revisions::{identify, scope_snapshot};
 use crate::settings::{invalid, read_setting, save_setting};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -209,9 +209,9 @@ impl Notebook {
         }
         if !self.book.is_empty() {
             // 临时词条按原词遮盖作品里的全部义项；同一本内的多义项仍然并存。
-            let local = terms.len();
+            let local: HashSet<_> = terms.iter().map(|t| crate::text::term_key(&t.source)).collect();
             for term in &self.books {
-                if term.book == self.book && !terms[..local].iter().any(|t| t.source == term.source) {
+                if term.book == self.book && (local.is_empty() || !local.contains(&crate::text::term_key(&term.source))) {
                     terms.push(term.clone());
                 }
             }
@@ -219,39 +219,68 @@ impl Notebook {
         terms
     }
 
-    pub fn start(&mut self, entry: &Entry, e: &Edition) {
+    pub fn open_reading(&mut self, entry: &Entry, e: &Edition) -> String {
         self.removed_lines.clear();
+        let session = uid();
         self.reading = Some(Reading {
-            session: uid(),
+            session: session.clone(),
             limit: 2,
             owner: e.owner.clone(),
             origin: e.origin.clone(),
             label: e.provider_name.clone(),
             pid: entry.source_pid,
             at: now(),
+            last_order: 0,
             from: e.from.clone(),
             to: e.to.clone(),
-            lines: vec![ReadingLine { id: entry.id.clone(), text: e.source(), removed: false }],
+            lines: vec![],
             terms: vec![],
         });
+        session
     }
 
-    pub fn append(&mut self, d: &Entry, e: &Edition) {
-        if self.reading.is_none() {
-            return self.start(d, e);
+    pub fn start(&mut self, entry: &Entry, e: &Edition) {
+        self.open_reading(entry, e);
+        self.append_from(entry, e, entry.source_pid);
+    }
+
+    pub fn finish_reading(&mut self, d: &mut Entry) {
+        if d.reading_session.is_none() || !d.current().complete() {
+            return;
         }
-        self.append_from(&d.id, e, d.source_pid);
+        // 结束、另起一段、或已读过更新的内容后，旧截图和迟到的续译都不能接管前文。
+        let session = d.reading_session.take();
+        // 纯链接、代码块等只在本地保留的内容不是一屏译文，不挤掉前文。
+        if d.current().units.iter().any(|u| !u.fixed)
+            && self.reading.as_ref().is_some_and(|r| Some(&r.session) == session.as_ref()
+            && r.origin == d.current().origin && d.order > r.last_order)
+        {
+            self.append_from(d, d.current(), d.source_pid);
+        }
     }
 
-    pub fn append_from(&mut self, id: &str, e: &Edition, pid: i64) {
+    pub fn prior_translation(&self, link: &Link) -> Option<String> {
+        let lane = self.reading.as_ref().filter(|r| r.session == link.session)?;
+        let line = link.lines.last().filter(|l| !l.removed && !self.line_removed(&l.id))?;
+        let e = self.find(&line.id)?.current();
+        (e.complete() && e.origin == lane.origin && e.source() == line.text).then(|| e.target())
+    }
+
+    pub fn append_from(&mut self, d: &Entry, e: &Edition, pid: i64) {
         let Some(r) = &mut self.reading else { return };
-        if self.removed_lines.contains(id) {
+        if self.removed_lines.contains(&d.id) {
             return;
         }
         r.pid = pid;
         r.at = now();
-        r.lines.retain(|l| l.id != id);
-        r.lines.push(ReadingLine { id: id.into(), text: e.source(), removed: false });
+        r.last_order = d.order;
+        r.lines.retain(|l| l.id != d.id);
+        let source = e.source();
+        if r.lines.last().is_some_and(|line| !line.removed && crate::text::repeated_screen(&line.text, &source)) {
+            // 仍指向最新一次任务，采用纠错后才能同步新的前文。
+            r.lines.pop();
+        }
+        r.lines.push(ReadingLine::new(&d.id, source));
         let excess = r.lines.len().saturating_sub(r.limit);
         r.lines.drain(..excess);
     }
@@ -314,7 +343,7 @@ impl Notebook {
         self.current.iter().chain(&self.recent).chain(&self.archive).find(|d| d.id == id)
     }
 
-    pub fn draft(&mut self, mut editions: Vec<Edition>, source_pid: i64) -> Entry {
+    pub fn draft(&mut self, mut editions: Vec<Edition>, source_pid: i64, memory_only: bool) -> Entry {
         for e in &mut editions {
             identify(e);
         }
@@ -322,6 +351,8 @@ impl Notebook {
         Entry {
             id: uid(),
             source_pid,
+            memory_only,
+            reading_session: None,
             time: now(),
             order: self.serial,
             running_sources: editions.len(),
@@ -335,13 +366,16 @@ impl Notebook {
         if self.cleared_through.is_some_and(|n| d.order <= n) {
             return;
         }
-        self.current = (remember || !detached).then(|| d.clone());
+        // 后台截图可以挤出“最近两次”，不能挤掉用户此刻仍在操作的另一份译本。
+        if !detached || self.current.as_ref().is_some_and(|current| current.id == d.id) {
+            self.current = Some(d.clone());
+        }
         if remember {
             self.recent.retain(|v| v.id != d.id);
-            self.recent.insert(0, d.clone());
+            // 截图和后输入的短句可能倒序完成，按用户发起顺序回看。
+            let at = self.recent.partition_point(|other| other.order > d.order);
+            self.recent.insert(at, d.clone());
             self.recent.truncate(2);
-        } else {
-            self.recent.clear();
         }
     }
 
@@ -385,20 +419,21 @@ impl Notebook {
         if previous == source || self.removed_lines.contains(&d.id) {
             return;
         }
+        let replacement = ReadingLine::new(&d.id, source);
         if let Some(line) = lane.lines.iter_mut().find(|v| v.id == d.id && !v.removed) {
-            line.text.clone_from(&source);
+            line.clone_from(&replacement);
         }
-        self.refresh_links(&d.id, Some(&source));
+        self.refresh_links(&d.id, Some(&replacement));
     }
 
-    fn refresh_links(&mut self, id: &str, text: Option<&str>) {
+    fn refresh_links(&mut self, id: &str, replacement: Option<&ReadingLine>) {
         let Some(lane) = &self.reading else { return };
         // 随条数滚动离开的原文可保留在旧快照里；主动移除则所有副本同时失效。
         let refresh = |link: &mut Option<Link>| {
             let Some(link) = link.as_mut().filter(|l| l.session == lane.session) else { return };
             for line in link.lines.iter_mut().filter(|v| !v.removed && v.id == id) {
-                if let Some(s) = text {
-                    line.text = s.into();
+                if let Some(new) = replacement {
+                    line.clone_from(new);
                 } else {
                     line.removed = true;
                 }
@@ -427,28 +462,45 @@ impl Notebook {
 
     pub fn remember(&mut self, ctx: &Context, d: &Entry, settings: &Settings) -> Result<(), String> {
         let limit = settings.history_limit.min(500);
-        if limit == 0 || d.editions.is_empty() || self.cleared_through.is_some_and(|n| d.order <= n) {
+        if d.memory_only || limit == 0 || d.editions.is_empty()
+            || self.cleared_through.is_some_and(|n| d.order <= n)
+        {
             return Ok(());
         }
         self.writable(HISTORY)?;
-        let mut ordered = vec![d];
+        let mut updated = d.clone();
+        project(&mut updated);
+        let mut ordered = vec![&updated];
         ordered.extend(self.archive.iter().filter(|v| v.id != d.id));
         ordered.sort_by_key(|v| std::cmp::Reverse((v.time, v.order)));
-        let mut budget = 1_500_000;
+        let mut budget = 1_500_000 - 2;
+        let mut payload = String::from("[");
         let mut saved = Vec::new();
-        for item in ordered.into_iter().take(limit) {
-            let mut entry = item.clone();
-            project(&mut entry);
-            // JS 的 JSON.stringify(...).length 以 UTF-16 码元计，不是 UTF-8 字节数。
-            let size = serde_json::to_string(&entry).map_err(|_| invalid(HISTORY))?.encode_utf16().count();
+        for entry in ordered {
+            if saved.len() == limit {
+                break;
+            }
+            // 旧条目在入库时已去除参考资料。只编码一次，按含分隔符的实际 UTF-16 长度计费。
+            let json = serde_json::to_string(entry).map_err(|_| invalid(HISTORY))?;
+            let size = json.encode_utf16().count() + usize::from(!saved.is_empty());
             if size > budget {
                 continue;
             }
             budget -= size;
+            if !saved.is_empty() {
+                payload.push(',');
+            }
+            payload.push_str(&json);
             saved.push(entry);
         }
-        save(ctx, HISTORY, &saved)?;
-        self.archive = saved;
+        if !saved.iter().any(|entry| entry.id == d.id) {
+            // 更新的是旧译本时，写入一个不含它的列表就等于删掉原记录。
+            return Err(tr(settings.zh, "超过历史容量或条数上限，原记录未改动。",
+                "History size or count limit exceeded. Existing records are unchanged.").into());
+        }
+        payload.push(']');
+        save_setting(ctx, HISTORY, payload)?;
+        self.archive = saved.into_iter().cloned().collect();
         Ok(())
     }
 
@@ -483,7 +535,7 @@ fn project(d: &mut Entry) {
         e.fragment.clear();
         e.alternative.clear();
         e.previous_target.clear();
-        e.ambiguous = false;
+        // 联读译文含上屏内容，不能落盘。保留歧义标记，避免回看时将独立读法当作唯一结论。
         for u in &mut e.units {
             if let Some(usage) = &mut u.usage {
                 usage.text.clear();

@@ -190,11 +190,33 @@ pub(super) fn microsoft_text(doc: &Value) -> Option<String> {
     doc[0]["translations"][0]["text"].as_str().map(str::to_owned)
 }
 
-pub(super) fn youdao_text(doc: &Value) -> Option<String> {
+pub(super) fn line_breaks(text: &str) -> Vec<String> {
+    crate::text::re!(r"[ \t]*(?:\r\n?|\n)[ \t]*")
+        .find_iter(text)
+        .map(|m| m.as_str().to_owned())
+        .collect()
+}
+
+pub(super) fn youdao_text(doc: &Value, breaks: &[String]) -> Option<String> {
+    let rows = doc["translateResult"].as_array()?;
+    // 内层是句片段，外层不一定按行。只有和原文逐行对应时才还原换行与缩进。
+    let aligned = rows.len() == breaks.len() + 1;
     let mut text = String::new();
-    for row in doc["translateResult"].as_array()? {
+    for (index, row) in rows.iter().enumerate() {
+        let mut line = String::new();
         for part in row.as_array()? {
-            text.push_str(part["tgt"].as_str()?);
+            line.push_str(part["tgt"].as_str()?);
+        }
+        if line.trim().is_empty() {
+            return None;
+        }
+        if aligned {
+            if index > 0 {
+                text.push_str(&breaks[index - 1]);
+            }
+            text.push_str(line.trim());
+        } else {
+            text.push_str(&line);
         }
     }
     Some(text)

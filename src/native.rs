@@ -1,6 +1,6 @@
 //! 每个结果行维护自己的阅读位置与编辑状态，网络、复制和版本切换交给任务层。
 use crate::domain::tr;
-use crate::text::{byte_at, len16, Occurrence};
+use crate::text::Occurrence;
 use crate::view::*;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -8,6 +8,14 @@ use std::collections::HashMap;
 #[path = "view/selection.rs"]
 mod selection;
 use selection::Selection;
+
+#[derive(Clone, Copy, Default, Hash, PartialEq, Eq)]
+pub enum Lookup {
+    #[default]
+    Off,
+    Confirm,
+    Direct,
+}
 
 #[derive(Clone, Default)]
 pub struct Panel {
@@ -28,7 +36,7 @@ pub struct Panel {
     pub outline: Vec<(usize, String)>,
     pub return_full: bool,
     pub show_source: bool,
-    pub lookup: bool,
+    pub lookup: Lookup,
     pub capture: bool,
     pub without: bool,
     pub refine: bool,
@@ -67,6 +75,17 @@ enum Editor {
     Spelling,
 }
 
+// 像素偏移只对对应的页码和展开状态有意义。目录、选词卡和编辑器是临时浮层，不复原。
+#[derive(Clone, Copy, Default)]
+struct Bookmark {
+    offset: f64,
+    pages: [usize; 7],
+    outline_page: usize,
+    show_all: bool,
+    source_visible: bool,
+    details: bool,
+}
+
 #[derive(Clone, Default)]
 pub struct State {
     document: Option<u64>,
@@ -78,7 +97,7 @@ pub struct State {
     pages: [usize; 7],
     offset: f64,
     sheet: u64,
-    positions: HashMap<Option<usize>, f64>,
+    positions: HashMap<Option<usize>, Bookmark>,
     editing: Option<Editor>,
     keep_spelling: bool,
     draft: String,
@@ -124,44 +143,12 @@ impl Pane {
     }
 }
 
-fn chunks(mut value: &str) -> Vec<&str> {
-    let mut pages = Vec::new();
-    // 10,000 处若正好在代理对中间，往前退一个 UTF-16 码元。
-    while value.len() > 10_000 {
-        let Some(mut end) = byte_at(value, 10_000).or_else(|| byte_at(value, 9_999)) else { break };
-        if end == value.len() {
-            break;
-        }
-        if let Some(line) = value[..end].rfind('\n') {
-            if len16(&value[..line]) > 5_600 {
-                end = line + 1;
-            }
-        }
-        pages.push(&value[..end]);
-        value = &value[end..];
-    }
-    pages.push(value);
-    pages
-}
-
-fn pager(pane: Pane, index: usize, count: usize, zh: bool) -> Value {
-    let (prev, next) = pane.commands();
-    let raw = matches!(pane, Pane::Source);
-    let mut items = Vec::new();
-    if index > 0 {
-        let name =
-            if raw { tr(zh, "上页原文", "Previous source") } else { tr(zh, "上一页", "Previous") };
-        items.push(button(prev, name, "secondary"));
-    }
-    items.push(label(&format!("num-{prev}"), &format!("{} / {count}", index + 1), soft()));
-    if index + 1 < count {
-        let name = if raw { tr(zh, "下页原文", "Next source") } else { tr(zh, "下一页", "Next") };
-        items.push(button(next, name, "secondary"));
-    }
-    row(&format!("pager-{prev}"), items)
-}
-
 impl State {
+    pub fn open_page(&mut self, p: &Panel, page: usize) {
+        self.sync(p);
+        self.pages[Pane::Target as usize] = page;
+    }
+
     pub fn lookup_id(&self) -> u64 {
         self.selection.request
     }
@@ -180,14 +167,19 @@ impl State {
         if self.document == Some(doc) {
             return;
         }
-        let mut positions = std::mem::take(&mut self.positions);
-        let offset = positions.remove(&p.section).unwrap_or(0.0);
+        let positions = std::mem::take(&mut self.positions);
+        let saved = positions.get(&p.section).copied()
+            .unwrap_or(Bookmark { source_visible: p.show_source, ..Bookmark::default() });
         *self = State {
             document: Some(doc),
             sheet: self.sheet.wrapping_add(1),
-            offset,
+            offset: saved.offset,
+            pages: saved.pages,
+            outline_page: saved.outline_page,
+            show_all: saved.show_all,
+            details: saved.details,
             positions,
-            source_visible: p.show_source,
+            source_visible: saved.source_visible,
             selection: Selection::new(doc, self.selection.request),
             ..Self::default()
         };
@@ -215,6 +207,9 @@ impl State {
                 tr(zh, "重试", "Retry")
             };
             items.push(button("retry", name, "primary"));
+            if p.without {
+                items.push(button("without", tr(zh, "不带前文续译", "Resume without context"), "secondary"));
+            }
             if !p.done_text.is_empty() && !p.withheld {
                 items.push(button("completed", tr(zh, "复制已译部分", "Copy finished text"), "secondary"));
             }
@@ -375,7 +370,7 @@ impl State {
         };
         items.push(content);
         if pages.len() > 1 {
-            items.push(pager(pane, index, pages.len(), p.zh));
+            items.push(pager(pane.commands(), matches!(pane, Pane::Source), index, pages.len(), p.zh));
         }
     }
 
@@ -399,7 +394,7 @@ impl State {
         if self.details && !p.extras.is_empty() {
             let mut basis = Vec::new();
             self.pane(p, Pane::Basis, &mut basis);
-            if p.without {
+            if p.without && !p.retry {
                 basis.push(button(
                     "without",
                     tr(zh, "不带前文重译本屏", "Translate without prior context"),
@@ -431,6 +426,13 @@ impl State {
             if p.retry {
                 items.push(row("retry", self.decisions(p)));
             }
+        }
+        let notes = p.notes.iter().filter(|s| !s.is_empty()).map(String::as_str).collect::<Vec<_>>();
+        // 长文和长对照可能占满好几页，不能让核对提示只出现在读完全文以后。
+        let early_note = !notes.is_empty() && (p.text.chars().nth(280).is_some()
+            || p.old.chars().nth(280).is_some() || p.text.lines().nth(7).is_some());
+        if early_note {
+            items.push(label("notes", &notes.join(" · "), warning()));
         }
         if p.withheld {
             items.push(label(
@@ -465,8 +467,7 @@ impl State {
             self.pane(p, Pane::Original, &mut old);
             items.push(group("before", old));
         }
-        let notes = p.notes.iter().filter(|s| !s.is_empty()).map(String::as_str).collect::<Vec<_>>();
-        if !notes.is_empty() {
+        if !early_note && !notes.is_empty() {
             items.push(label("notes", &notes.join(" · "), warning()));
         }
         if let Some(spelling) = p.spelling.as_ref().filter(|_| !self.keep_spelling) {
@@ -514,6 +515,17 @@ impl State {
             }
             items.push(row("other", other));
         }
+        if self.editing.is_none() {
+            let saved = self.positions.entry(p.section).or_default();
+            if !self.navigator && !self.selection.active() {
+                saved.offset = self.offset;
+            }
+            saved.pages = self.pages;
+            saved.outline_page = self.outline_page;
+            saved.show_all = self.show_all;
+            saved.source_visible = self.source_visible;
+            saved.details = self.details;
+        }
         paper(&format!("sheet-{}", self.sheet), items, Some(self.offset))
     }
 
@@ -531,7 +543,7 @@ impl State {
                 if let Some(offset) = value.as_f64().filter(|n| *n >= 0.0 && n.is_finite()) {
                     self.offset = offset;
                     if self.editing.is_none() && !self.navigator && !self.selection.active() {
-                        self.positions.insert(p.section, offset);
+                        self.positions.entry(p.section).or_default().offset = offset;
                     }
                 }
             }
@@ -562,7 +574,7 @@ impl State {
                 "cancel" => {
                     self.editing = None;
                     self.draft.clear();
-                    self.offset = self.positions.get(&p.section).copied().unwrap_or_default();
+                    self.offset = self.positions.get(&p.section).map_or(0.0, |saved| saved.offset);
                     self.sheet = self.sheet.wrapping_add(1);
                     Effect::Redraw
                 }
@@ -583,6 +595,9 @@ impl State {
         match handler {
             "measure" | "word" | "targetWord" if self.source_visible => {
                 return self.selection.press(p, handler, key);
+            }
+            name if self.source_visible && name.starts_with("lookupOnce") => {
+                return self.selection.confirm(p, name);
             }
             "close" => self.selection.clear(),
             "source" => {
@@ -640,7 +655,7 @@ impl State {
             }
             _ => {
                 let allowed = match handler {
-                    "without" => p.without && self.details,
+                    "without" => p.without && (p.retry || self.details),
                     "refine" => p.refine && self.can_review(p),
                     "adopt" => p.candidates && p.adopt && !p.retry,
                     "back" => p.back,

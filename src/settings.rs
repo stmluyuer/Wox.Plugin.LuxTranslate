@@ -1,4 +1,4 @@
-use crate::domain::{tr, Settings, Source};
+use crate::domain::{tr, Reading, Settings, Source};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -114,14 +114,32 @@ fn label(provider: &str, zh: bool) -> &str {
     }
 }
 
+impl Settings {
+    pub(crate) fn missing_label(&self, id: &str) -> String {
+        if id == "deepl" {
+            tr(self.zh, "DeepL · 请先填写密钥", "DeepL · API key required").into()
+        } else if let Some(issue) = &self.model_issue {
+            issue.clone()
+        } else {
+            format!("{} · {}", tr(self.zh, "来源已移除", "Provider removed"), crate::view::brief(id, 40))
+        }
+    }
+}
+
+fn filter_problem(zh: bool) -> String {
+    tr(zh, "来源筛选无法读取 · 请在 /access 重置筛选，或用 /9 等指令指定来源",
+        "Cannot read the filter. Reset it in /access or specify a provider such as /9.").into()
+}
+
 fn source(id: &str, provider: &str, zh: bool, row: &Value) -> Source {
-    let mut name = row["name"]
-        .as_str()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| label(provider, zh))
-        .to_owned();
-    if let Some(model) = row["model"].as_str().map(str::trim).filter(|v| !v.is_empty()) {
+    // 名称和模型列有时误粘贴了完整接口或密钥。不能让这些内容进入筛选、历史和复制候选。
+    let key = row["apiKey"].as_str().unwrap_or_default().trim();
+    let display = |field: &str| row[field].as_str().map(str::trim).filter(|v| {
+        !v.is_empty() && !v.contains("://") && !v.chars().any(char::is_control)
+            && (key.is_empty() || !v.contains(key))
+    });
+    let mut name = display("name").unwrap_or_else(|| label(provider, zh)).to_owned();
+    if let Some(model) = display("model") {
         name.push_str(" · ");
         name.push_str(model);
     }
@@ -141,10 +159,35 @@ fn source(id: &str, provider: &str, zh: bool, row: &Value) -> Source {
         origin,
         row: row.clone(),
     };
-    if let Ok(host) = crate::engine::host(&entry) {
-        entry.site = format!("{} · {host}", entry.name);
-    }
+    set_site(&mut entry);
     entry
+}
+
+fn set_site(p: &mut Source) {
+    p.site = match crate::engine::host(p) {
+        Ok(host) if p.general() => format!("{host} · {}", p.name),
+        Ok(host) => format!("{} · {host}", p.name),
+        Err(_) => p.name.clone(),
+    };
+}
+
+fn distinguish_models(sources: &mut [Source]) {
+    let mut counts = HashMap::new();
+    for source in sources.iter() {
+        *counts.entry(source.name.to_lowercase()).or_insert(0usize) += 1;
+    }
+    // 两个不同端点可以使用同一模型名；同一端点也可能有多行不同参数。
+    // 标注模型列表中的序号，主机只在选来源、确认发送时显示，不写进历史。
+    for (index, source) in sources.iter_mut().filter(|p| p.general()).enumerate() {
+        if counts[&source.name.to_lowercase()] > 1 {
+            source.name.push_str(&format!(" · #{}", index + 1));
+            set_site(source);
+        }
+    }
+}
+
+fn option_title(source: &Source) -> &str {
+    if source.general() { &source.site } else { &source.name }
 }
 
 fn model_rows(ctx: &Context, raw: &str, zh: bool) -> Result<Vec<Source>, String> {
@@ -182,6 +225,8 @@ pub struct Catalog {
     refinement_id: String,
     last_selected: String,
     last_catalog: Vec<(String, String, String)>,
+    reading_session: Option<String>,
+    outside_reading: bool,
 }
 
 impl Catalog {
@@ -201,7 +246,11 @@ impl Catalog {
         for &key in KEYS {
             values.insert(key, read_setting(ctx, key)?.trim().to_owned());
         }
-        let visible = selected_ids(&values[SELECTED])?;
+        // 配置损坏时仍可看本机历史、撤回授权和使用明确指定的有效来源。不能猜测收件方。
+        let (visible, filter_issue) = match selected_ids(&values[SELECTED]) {
+            Ok(ids) => (ids, None),
+            Err(_) => (Vec::new(), Some(filter_problem(zh))),
+        };
         let deepl_key = values["lux3_deepl_api_key"].clone();
         let mut sources = Vec::new();
         for &id in BUILTINS {
@@ -209,7 +258,15 @@ impl Catalog {
                 sources.push(source(id, id, zh, &Value::Null));
             }
         }
-        sources.extend(model_rows(ctx, &values[MODELS], zh)?);
+        let model_issue = match model_rows(ctx, &values[MODELS], zh) {
+            Ok(models) => {
+                sources.extend(models);
+                distinguish_models(&mut sources);
+                None
+            }
+            Err(reason) => Some(format!("{} · {reason}", tr(zh, "自配模型表不可用，请在设置中修复",
+                "Custom model table unavailable. Repair it in settings"))),
+        };
         let settings = Settings {
             zh,
             language: if lang == "auto" { "en" } else { lang }.to_owned(),
@@ -220,6 +277,8 @@ impl Catalog {
             },
             visible,
             sources,
+            filter_issue,
+            model_issue,
             deepl_key,
             from: language(&values["lux3_default_source_language"]).to_owned(),
             to: language(&values["lux3_default_target_language"]).to_owned(),
@@ -248,7 +307,19 @@ impl Catalog {
         save_setting(ctx, SELECTED, String::new())?;
         self.invalidate();
         self.refinement_id.clear();
+        self.outside_reading = false;
         Ok(())
+    }
+
+    pub fn leave_filters(&mut self) {
+        if self.reading_session.take().is_some() {
+            self.refinement_id.clear();
+            self.outside_reading = false;
+        }
+    }
+
+    pub fn outside_reading(&self) -> bool {
+        self.outside_reading
     }
 
     pub fn refinements(
@@ -256,39 +327,72 @@ impl Catalog {
         ctx: &Context,
         s: &mut Settings,
         chosen: &HashMap<String, String>,
-    ) -> Result<Value, String> {
-        let stored = read_setting(ctx, SELECTED)?;
-        let mut ids = selected_ids(&stored)?;
+        reading: Option<&Reading>,
+    ) -> Result<(Value, bool), String> {
+        let mut stored = read_setting(ctx, SELECTED)?;
+        let Ok(mut ids) = selected_ids(&stored) else {
+            self.invalidate();
+            self.leave_filters();
+            s.filter_issue = Some(filter_problem(s.zh));
+            return Ok((json!([]), false));
+        };
+        s.filter_issue = None;
         let catalog: Vec<_> =
             s.sources.iter().map(|v| (v.id.clone(), v.name.clone(), v.origin.clone())).collect();
         // 旧查询携带的 Ctrl+F 值只对其对应的一代目录有效。
-        if self.refinement_id.is_empty() || self.last_selected != stored || self.last_catalog != catalog {
+        let session = reading.map(|r| r.session.clone());
+        if self.refinement_id.is_empty() || self.last_selected != stored || self.last_catalog != catalog
+            || self.reading_session != session
+        {
             self.refinement_id = format!("translation_providers_{}", Uuid::new_v4());
             self.last_catalog = catalog;
+            self.reading_session = session;
+            self.outside_reading = false;
         }
+        // 连读来源是当前实际接收方，不是用户保存的多选。宿主回显默认值时不能把二者互相覆盖。
+        let mut effective = match reading {
+            Some(r) if !self.outside_reading => vec![r.owner.clone()],
+            _ => ids.clone(),
+        };
+        let mut changed = false;
         if let Some(raw) = chosen.get(&self.refinement_id) {
             if let Ok(next) = selected_ids(raw) {
                 if (!next.is_empty() || raw.trim().is_empty() || raw == "[]")
-                    && next.iter().all(|id| s.source(id).is_some())
+                    && next != effective
+                    && next.iter().all(|id| s.source(id).is_some() || effective.contains(id))
                 {
+                    if next != ids {
+                        stored = next.join(",");
+                        save_setting(ctx, SELECTED, stored.clone())?;
+                    }
+                    changed = true;
+                    self.outside_reading = reading.is_some_and(|r| next.as_slice() != std::slice::from_ref(&r.owner));
+                    effective.clone_from(&next);
                     ids = next;
                 }
             }
         }
-        let value = ids.join(",");
-        if value != stored {
-            save_setting(ctx, SELECTED, value.clone())?;
-        }
-        self.last_selected = value;
+        self.last_selected = stored;
         if let Some(snapshot) = &mut self.snapshot {
             snapshot.visible.clone_from(&ids);
         }
         s.visible = ids;
-        let options: Vec<_> = s.sources.iter().map(|v| json!({"Value":v.id,"Title":v.name})).collect();
-        Ok(json!([{
-            "Id": self.refinement_id, "Title": tr(s.zh, "翻译源", "Translation providers"),
-            "Type": "multiSelect", "Options": options, "DefaultValue": s.visible, "Hotkey": ""
-        }]))
+        let mut options: Vec<_> = s.sources.iter().map(|v| json!({"Value":v.id,"Title":option_title(v)})).collect();
+        // 保留有效选择，不把已删除的模型悄悄改成默认来源。用户仍可在筛选里逐项取消它。
+        for id in effective.iter().filter(|id| s.source(id).is_none()) {
+            options.push(json!({"Value":id, "Title":s.missing_label(id)}));
+        }
+        let title = if self.outside_reading {
+            tr(s.zh, "翻译源 · 暂不连读", "Translation providers · Reading paused")
+        } else if reading.is_some() {
+            tr(s.zh, "翻译源 · 连读", "Translation provider · Reading")
+        } else {
+            tr(s.zh, "翻译源", "Translation providers")
+        };
+        Ok((json!([{
+            "Id": self.refinement_id, "Title": title,
+            "Type": "multiSelect", "Options": options, "DefaultValue": effective, "Hotkey": ""
+        }]), changed))
     }
 
     pub fn dynamic(&mut self, ctx: &Context, key: &str) -> Result<Value, String> {
@@ -338,13 +442,14 @@ impl Catalog {
 fn provider_field(key: &str, s: &Settings) -> Value {
     let multi = key == SELECTED;
     let ids = if multi { s.visible.as_slice() } else { std::slice::from_ref(&s.default_id) };
-    let mut options: Vec<_> = s.sources.iter().map(|v| json!({"Value":v.id,"Label":v.name})).collect();
+    let mut options: Vec<_> = s.sources.iter().map(|v| json!({"Value":v.id,"Label":option_title(v)})).collect();
     let mut missing = false;
     for id in ids.iter().filter(|id| s.source(id).is_none()) {
         missing = true;
         options.push(json!({"Value":id, "Label":"i18n:settings_source_missing"}));
     }
     let tooltip = match (multi, missing, ids.len()) {
+        (true, _, _) if s.filter_issue.is_some() => filter_problem(s.zh),
         (false, true, _) => "i18n:settings_provider_missing".to_owned(),
         (false, false, _) => String::new(),
         (true, true, _) => "i18n:settings_filter_missing".to_owned(),

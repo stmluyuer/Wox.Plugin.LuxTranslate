@@ -1,9 +1,41 @@
 use super::*;
 use crate::{
     desk::{info, needs_navigation, Focus},
-    host, pipeline, revisions, text, view,
+    host, pipeline, revisions, text,
 };
 use std::collections::HashSet;
+
+// 两个生命周期：输入改变只替换前台查询。后台截图只被新截图、确认取消或撤销授权取代。
+#[derive(Default)]
+pub struct Batches {
+    pub(super) foreground: Option<Batch>,
+    pub(super) shot: Option<Batch>,
+}
+
+impl Batches {
+    pub(crate) fn forget_recent(&mut self) {
+        for batch in self.foreground.iter_mut().chain(&mut self.shot) {
+            batch.remember = false;
+        }
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Batch> {
+        self.foreground.iter().chain(&self.shot).find(|b| b.doc.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut Batch> {
+        self.foreground.iter_mut().chain(&mut self.shot).find(|b| b.doc.id == id)
+    }
+
+    fn put(&mut self, batch: Batch) {
+        let slot = if batch.shot { &mut self.shot } else { &mut self.foreground };
+        *slot = Some(batch);
+    }
+
+    fn take(&mut self, id: &str) -> Option<Batch> {
+        self.foreground.take_if(|b| b.doc.id == id).or_else(|| self.shot.take_if(|b| b.doc.id == id))
+    }
+}
 
 pub struct Batch {
     pub doc: Entry,
@@ -16,6 +48,8 @@ pub struct Batch {
     pub suppressed: bool,
     // 仅供 /last 恢复当前截图的预览，可能是尚未校验完的流式草稿。
     pub partial: String,
+    pub progress: Option<(usize, usize)>,
+    pub draft: bool,
     pub requests: usize,
     completed: HashSet<usize>,
     pub(super) total: usize,
@@ -25,13 +59,22 @@ pub struct Batch {
     clipboard: Option<String>,
     limit: usize,
     remember: bool,
-    start: bool,
-    lane: Option<String>,
     prior: Option<String>,
     began: u64,
 }
 
 impl Batch {
+    // 多源首选失败时，回看应先打开成功译本；按原筛选顺序选择，而非按网络返回顺序。
+    // 用户已经采用过候选时尊重其选择，失败来源保留在原位，仍可单独续译。
+    fn prefer_ready(&mut self) -> Option<usize> {
+        if self.total < 2 || !self.doc.prior.is_empty() || self.doc.current().complete() {
+            return None;
+        }
+        let first = self.doc.editions[..self.total].iter().position(Edition::complete)?;
+        self.doc.active = first;
+        Some(first)
+    }
+
     pub(super) fn advance(&mut self, index: usize, e: &Edition) {
         if self.doc.editions.len() > self.total {
             let before = self.doc.editions[index].clone();
@@ -40,13 +83,14 @@ impl Batch {
         self.doc.editions[index].clone_from(e);
     }
 
-    fn record_reading(&self, book: &mut crate::storage::Notebook) {
-        let first = &self.doc.editions[0];
-        if self.start {
-            book.start(&self.doc, first);
-        } else if self.lane.as_ref().is_some_and(|id| book.reading.as_ref().is_some_and(|r| &r.session == id))
-        {
-            book.append(&self.doc, first);
+    pub(super) fn leave(mut self, book: &mut crate::storage::Notebook) {
+        self.doc.running_sources = 0;
+        self.prefer_ready();
+        // 没有任何译文的在途输入不占最近记录；部分成功的任务仍可从最近记录续译。
+        if self.remember && self.doc.editions.iter().any(|e| e.units.iter().any(|u| !u.fixed && !u.pending)) {
+            book.publish(&self.doc, true, false);
+        } else if book.current.as_ref().is_some_and(|d| d.id == self.doc.id) {
+            book.current = None;
         }
     }
 
@@ -119,7 +163,8 @@ fn progress_row(zh: bool, e: &Edition, source: &str, partial: &str, shot: bool) 
     };
     let title = tr(zh, "正在翻译…", "Translating…");
     let sub = format!("{title} · {}", info(e));
-    Row::new(if partial.is_empty() { title } else { partial }, sub).loading(source, partial).actions(actions)
+    let heading = if partial.is_empty() { title.into() } else { crate::view::brief(partial, 150) };
+    Row::new(heading, sub).loading(source, partial).actions(actions)
 }
 
 impl App {
@@ -154,26 +199,34 @@ impl App {
     }
 
     pub(super) fn watch(&mut self, filters: Vec<QueryRefinement>) -> QueryResponse {
-        let Some(b) = &mut self.batch else {
+        let Some(b) = &mut self.batches.shot else {
             return QueryResponse::default();
         };
-        let row = progress_row(self.settings.zh, &b.doc.editions[0], "", &b.partial, true).score(1000);
+        let mut row = progress_row(self.settings.zh, &b.doc.editions[0], "", &b.partial, true).score(1000);
+        if let Surface::Loading(state) = &mut row.surface {
+            state.progress = b.progress;
+            state.draft = b.draft;
+        }
         b.rows = vec![row.id.clone()];
         self.reply(vec![row], 0.0, filters)
     }
 
-    pub(super) fn begin(&mut self, c: &Context, plan: Plan, existing: Option<&str>) -> Outcome {
+    pub(super) fn begin(
+        &mut self, c: &Context, plan: Plan, existing: Option<&str>, mut once: Vec<host::Once>,
+    ) -> Outcome {
         let zh = self.settings.zh;
-        let shot = plan.input.origin == "ocr" && plan.sources.len() == 1;
+        // 手打 /ocr 只改变识别和翻译方向；不能用半句输入替换真正的后台截图。
+        let capture = plan.input.origin == "ocr" && !self.typing_ocr;
+        let shot = capture && plan.sources.len() == 1;
         let compact = plan.compact() && existing.is_none();
         let copy = plan.display == "copy" && plan.sources.len() == 1;
         let clipboard = if copy { host::clipboard_mark(c, &self.platform) } else { None };
         let completed: HashSet<_> =
             plan.drafts.iter().enumerate().filter_map(|(i, e)| (!e.error.is_empty()).then_some(i)).collect();
-        let kept_name = plan.keeps_name();
         if completed.len() == plan.sources.len()
-            || (!kept_name
-                && !plan.sources.iter().enumerate().all(|(i, p)| completed.contains(&i) || self.book.ok(p)))
+            || !plan.sources.iter().zip(&plan.drafts)
+                .all(|(p, e)| !e.error.is_empty() || e.complete() || self.book.ok(p)
+                    || once.iter().any(|grant| grant.covers(p)))
         {
             return Err(tr(zh, "尚未确认发送范围", "Confirm sharing first").into());
         }
@@ -181,7 +234,7 @@ impl App {
         let mut ids = Vec::new();
         let mut sections = Vec::new();
         if !plan.silent {
-            let source = if plan.input.origin == "ocr" { "" } else { plan.input.text.as_str() };
+            let source = if capture { "" } else { plan.input.text.as_str() };
             let mut pending: Vec<_> = plan
                 .drafts
                 .iter()
@@ -223,22 +276,25 @@ impl App {
             }
         }
         // 入场前只建占位行；所有目标都可显示后才能替换仍在后台执行的截图。
-        self.cancel_batch(c);
-        let mut doc = self.book.draft(plan.drafts, plan.pid);
+        if capture {
+            self.cancel_shot(c);
+        }
+        if let Some(old) = self.batches.foreground.take() {
+            self.discard_work(c, |w| !w.belongs_to(&old.doc.id));
+            old.leave(&mut self.book);
+        }
+        let mut doc = self.book.draft(plan.drafts, plan.pid, self.settings.history_limit == 0);
         doc.active = (0..doc.editions.len()).find(|i| !completed.contains(i)).unwrap_or(0);
         let group = doc.id.clone();
         if let Some(screen) = self.capture.as_mut() {
             screen.entry.clone_from(&group);
         }
-        let prior = self
-            .book
-            .reading
-            .as_ref()
-            .filter(|r| Some(&r.session) == plan.lane.as_ref())
-            .and_then(|r| r.lines.last())
-            .and_then(|line| self.book.find(&line.id).map(|d| (line, d.current())))
-            .filter(|(line, e)| e.complete() && e.source() == line.text)
-            .map(|(_, e)| e.target());
+        let prior = doc.current().link.as_ref().and_then(|link| self.book.prior_translation(link));
+        doc.reading_session = if plan.start {
+            Some(self.book.open_reading(&doc, &doc.editions[0]))
+        } else {
+            plan.lane
+        };
         let batch = Batch {
             doc,
             rows: ids.clone(),
@@ -247,6 +303,8 @@ impl App {
             silent: plan.silent,
             suppressed: false,
             partial: String::new(),
+            progress: None,
+            draft: false,
             requests: 0,
             completed,
             total: plan.sources.len(),
@@ -256,29 +314,29 @@ impl App {
             clipboard,
             limit: self.settings.history_limit,
             remember: self.settings.remember,
-            start: plan.start,
-            lane: plan.lane,
             prior,
             began: now(),
         };
         if !shot {
-            self.book.publish(&batch.doc, batch.remember, batch.silent);
-            batch.record_reading(&mut self.book);
+            // 段落交互需要当前任务，但输入过程中被取代的半句不是一次完成的翻译。
+            self.book.current = Some(batch.doc.clone());
         }
-        self.batch = Some(batch);
+        self.batches.put(batch);
         for (index, p) in plan.sources.iter().enumerate() {
-            let Some(b) = self.batch.as_ref().filter(|b| b.doc.id == group) else {
+            let Some(b) = self.batches.get(&group) else {
                 break;
             };
             if b.completed.contains(&index) {
                 continue;
             }
             let draft = b.doc.editions[index].clone();
-            if kept_name {
+            if draft.complete() {
                 self.primary_done(c, &group, index, draft);
                 continue;
             }
             let id = ids.get(index).map_or("", String::as_str);
+            // 无效行和只需本地处理的行不占用许可。每份临时许可只交给匹配的一个任务。
+            let grant = once.iter().position(|grant| grant.covers(p)).map(|i| once.swap_remove(i));
             self.start_passage(
                 c,
                 id,
@@ -286,17 +344,18 @@ impl App {
                 draft,
                 Destination::Primary { group: group.clone(), index },
                 shot || plan.silent,
+                grant,
             );
         }
         Ok(())
     }
 
     pub(super) fn primary_done(&mut self, c: &Context, group: &str, n: usize, mut e: Edition) {
-        let Some(mut b) = self.batch.take() else {
+        let Some(mut b) = self.batches.take(group) else {
             return;
         };
-        if group != b.doc.id || !b.completed.insert(n) {
-            self.batch = Some(b);
+        if !b.completed.insert(n) {
+            self.batches.put(b);
             return;
         }
         if e.ambiguous {
@@ -310,6 +369,7 @@ impl App {
         let mut saving = self.settings.clone();
         if finished {
             b.doc.running_sources = 0;
+            let preferred = b.prefer_ready();
             if let Ok(latest) = self.catalog.load(c) {
                 saving.history_limit = b.limit.min(latest.history_limit);
                 saving.remember = b.remember && latest.remember;
@@ -317,14 +377,24 @@ impl App {
                 saving.history_limit = 0;
                 saving.remember = false;
             }
-            if b.shot {
-                if b.doc.editions[0].complete() {
-                    b.record_reading(&mut self.book);
+            b.doc.memory_only |= saving.history_limit == 0;
+            self.book.finish_reading(&mut b.doc);
+            self.book.publish(&b.doc, saving.remember, !visible);
+            if let Some(index) = preferred.filter(|&i| i != n) {
+                if let Some(id) = b.rows.get(index) {
+                    // 成功行可能先于故障返回。仅刷新仍指向这份首译的行，不覆盖进行中的修订。
+                    let focus = self.rows.get(id).and_then(|r| r.focus.clone());
+                    if let Some(f) = focus.filter(|f| self.focused(f)
+                        .is_ok_and(|(_, e)| e.instance == b.doc.current().instance)) {
+                        if let Err(reason) = self.repaint(id, &f) {
+                            host::notice(c, reason);
+                        }
+                    }
                 }
-                self.book.publish(&b.doc, saving.remember, !visible);
             }
+        } else {
+            self.book.update(&b.doc);
         }
-        self.book.update(&b.doc);
         let version = if b.total == 1 { b.doc.active } else { n };
         let focus = Focus::new(&b.doc, version, None).parallel(b.total > 1).compact(b.compact);
         let mut updated = false;
@@ -338,18 +408,12 @@ impl App {
             }
         }
         if !finished {
-            self.batch = Some(b);
+            self.batches.put(b);
             return;
         }
-        if saving.history_limit > 0 && self.book.remember(c, &b.doc, &saving).is_err() {
-            host::notice(
-                c,
-                tr(
-                    saving.zh,
-                    "历史未保存，当前译文仍可用。",
-                    "Could not save history. Current translation kept.",
-                ),
-            );
+        if let Err(reason) = self.book.remember(c, &b.doc, &saving) {
+            let hint = tr(saving.zh, "历史未保存，当前译文仍可用。", "Current translation kept. History not saved.");
+            host::notice(c, format!("{hint} {reason}"));
         }
         if b.shot {
             WoxApi.log(
@@ -374,19 +438,28 @@ impl App {
             let mut review_later = false;
             let note = if first.complete() {
                 let target = first.target();
-                let result = host::guarded_copy(c, b.clipboard.as_deref(), &target);
+                let reading = text::reading_view(&first.units, zh);
+                let copy = text::copy_target(&target, reading.as_ref(), first.ambiguous);
+                let result = host::guarded_copy(c, b.clipboard.as_deref(), copy);
                 written = result == CopyIfUnchangedStatus::Written;
                 match result {
+                    CopyIfUnchangedStatus::Written if first.units.iter().all(|u| u.fixed) => {
+                        tr(zh, "已复制原文 · 本地保留，未发送", "Source copied locally · Not sent").into()
+                    }
+                    CopyIfUnchangedStatus::Written if first.ambiguous => {
+                        tr(zh, "已复制独立句 · 接上句时含义可能不同，请对照两种读法",
+                            "Standalone reading copied · Check the alternative in context").into()
+                    }
                     CopyIfUnchangedStatus::Written => {
                         let raw = first.source();
-                        let identity = text::identity_notice(&raw, &target, &first.from, &first.to, zh);
-                        text::quality_notes(&raw, &target, zh).into_iter().next().unwrap_or_else(|| {
-                            if !identity.is_empty() {
-                                identity
-                            } else {
-                                tr(zh, "已复制译文", "Translation copied").into()
-                            }
-                        })
+                        let copied = if reading.is_some() {
+                            tr(zh, "已复制本屏新句", "New text copied")
+                        } else {
+                            tr(zh, "已复制译文", "Translation copied")
+                        };
+                        let note = text::edition_notes(first, &raw, &target, zh).into_iter().next()
+                            .unwrap_or_else(|| text::identity_notice(&raw, &target, &first.from, &first.to, zh));
+                        if note.is_empty() { copied.into() } else { format!("{copied} · {note}") }
                     }
                     CopyIfUnchangedStatus::SkippedChanged => {
                         // /last 只读最近或历史。历史可能未写入或因大小限制被跳过，不能只看设置。
@@ -408,7 +481,8 @@ impl App {
                 first.error.clone()
             };
             if active_view {
-                if written && !b.silent && updated {
+                // 默认复制独立句不等于选定了它。两种读法可能意思相反，不收起正在对照的窗口。
+                if written && !b.silent && updated && !first.ambiguous {
                     WoxApi.hide_app(c);
                 }
                 if !written && b.silent && !review_later {

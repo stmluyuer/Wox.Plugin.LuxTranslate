@@ -1,4 +1,5 @@
 //! WoxView v1 的文档层。宿主的预览 ID、回调寿命和结果行由调用方绑定。
+use crate::{domain::tr, text::byte_at};
 use serde_json::{json, Value};
 
 pub fn literal(value: &str) -> String {
@@ -114,7 +115,7 @@ pub(crate) fn reading_size(value: &str) -> u8 {
     }
 }
 
-// 非交互进度和历史卡片只显示首屏。分页正文与所有复制动作仍读取完整任务数据。
+// 列表摘要有长度预算。分页正文与所有复制动作仍读取完整任务数据。
 pub(crate) fn excerpt(text: &str) -> &str {
     if text.len() <= 10_000 {
         return text;
@@ -187,65 +188,160 @@ pub struct Previous {
     pub text: std::rc::Rc<str>,
 }
 
-pub fn loading(zh: bool, status: &str, source: &str, partial: &str, previous: Option<&Previous>, actions: &[String]) -> Value {
-    use crate::domain::tr;
+#[derive(Default)]
+pub struct Loading {
+    pub before_queue: Option<(String, String)>,
+    pub source: String,
+    pub partial: String,
+    pub previous: Option<Previous>,
+    pub expanded: bool,
+    pub page: usize,
+    pub old_page: usize,
+    pub progress: Option<(usize, usize)>,
+    pub draft: bool,
+}
+
+impl Loading {
+    pub fn status(&self, zh: bool, subtitle: &str) -> String {
+        let stage = if self.draft {
+            tr(zh, "草稿", "Draft")
+        } else if !self.partial.is_empty() {
+            tr(zh, "已译部分", "Translated so far")
+        } else {
+            ""
+        };
+        let pos = self.progress.map(|(n, all)| format!("{n}/{all} {}", tr(zh, "段", "sections"))).unwrap_or_default();
+        [stage, pos.as_str(), subtitle].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+    }
+
+    pub fn press(&mut self, key: &str) -> bool {
+        match key {
+            "togglePrevious" if self.previous.is_some() => self.expanded = !self.expanded,
+            "older" if self.expanded => self.old_page = self.old_page.saturating_sub(1),
+            "newer" if self.expanded => self.old_page += 1,
+            "draftPrev" => self.page = self.page.saturating_sub(1),
+            "draftNext" => self.page += 1,
+            _ => return false,
+        }
+        true
+    }
+}
+
+pub fn loading(state: &mut Loading, zh: bool, subtitle: &str, actions: &[String]) -> Value {
+    let status = state.status(zh, subtitle);
+    let previous = state.previous.as_ref();
     let mut children = vec![row(
         "head",
         vec![
             node("loading", "wait", json!({"style":{"width":15,"color":accent()}}), vec![]),
-            label("status", status, accent()),
+            label("status", &status, accent()),
         ],
     )];
     if let Some(old) = previous {
-        let mut before = vec![
-            label("previous-label", &old.label, accent()),
-            txt("previous", excerpt(&old.text), 15, ink(), true),
-        ];
+        // 长篇重译时保留原译可读、可复制，也让新草稿出现在首屏内。
+        let long = old.text.encode_utf16().take(181).count() > 180 || old.text.lines().nth(4).is_some();
+        let mut heading = vec![label("previous-label", &old.label, accent())];
+        if long {
+            let name = if state.expanded { tr(zh, "收起", "Collapse") } else { tr(zh, "展开", "Expand") };
+            heading.push(button("togglePrevious", name, "text"));
+        }
+        let mut before = vec![row("previous-heading", heading)];
         if !actions.is_empty() {
             before.push(controls(actions, true));
         }
-        children.push(group("before", before));
-    }
-    if !partial.is_empty() {
-        if previous.is_some() {
-            children.push(label("candidate", tr(zh, "新译 · 尚未完成", "New translation · In progress"), soft()));
+        if long && !state.expanded {
+            before.push(txt("previous", &brief(&old.text, 140), 15, ink(), true));
+        } else {
+            let pages = chunks(&old.text);
+            state.old_page = state.old_page.min(pages.len() - 1);
+            if pages.len() > 1 {
+                before.push(pager(("older", "newer"), false, state.old_page, pages.len(), zh));
+            }
+            before.push(txt("previous", pages[state.old_page], 15, ink(), true));
         }
-        let value = excerpt(partial);
-        children.push(txt("draft", value, reading_size(value), ink(), true));
-    } else if !source.is_empty() && previous.is_none() {
-        children.push(txt("source", &brief(source, 140), 14, soft(), true));
+        children.push(group("before", before));
     }
     if previous.is_none() && !actions.is_empty() {
         children.push(controls(actions, true));
     }
-    paper("progress", children, None)
+    if !state.partial.is_empty() {
+        if previous.is_some() {
+            children.push(label("candidate", tr(zh, "新译 · 尚未完成", "New translation · In progress"), soft()));
+        }
+        let pages = chunks(&state.partial);
+        state.page = state.page.min(pages.len() - 1);
+        if pages.len() > 1 {
+            children.push(pager(("draftPrev", "draftNext"), false, state.page, pages.len(), zh));
+        }
+        let value = pages[state.page];
+        children.push(txt("draft", value, reading_size(value), ink(), true));
+    } else if !state.source.is_empty() && previous.is_none() {
+        children.push(txt("source", &state.source, 14, soft(), true));
+    }
+    paper(&format!("progress-{}-{}", state.page, state.old_page), children, None)
 }
 
-pub fn card(_id: &str, zh: bool, title: &str, subtitle: &str, text: &str, actions: &[String]) -> Value {
-    let mut children = vec![];
-    if !title.is_empty() {
-        children.push(txt("heading", title, 16, ink(), false));
+pub(crate) fn chunks(mut value: &str) -> Vec<&str> {
+    let mut pages = Vec::new();
+    // 10,000 处若正好在代理对中间，往前退一个 UTF-16 码元。
+    while value.len() > 10_000 {
+        let Some(mut end) = byte_at(value, 10_000).or_else(|| byte_at(value, 9_999)) else { break };
+        if end == value.len() {
+            break;
+        }
+        // 连续长段也尽量在句尾或词间翻页，保留分隔符，不截断控制符或改变复制内容。
+        let first = byte_at(value, 5_600).or_else(|| byte_at(value, 5_601)).unwrap_or(end);
+        let tail = &value[first..end];
+        if let Some((i, ch)) = tail.char_indices().rev().find(|(_, c)| *c == '\n')
+            .or_else(|| tail.char_indices().rev().find(|(i, c)| matches!(c, '。' | '！' | '？' | '!' | '?')
+                || *c == '.' && tail[*i + 1..].starts_with(char::is_whitespace)))
+            .or_else(|| tail.char_indices().rev().find(|(_, c)| c.is_whitespace() && *c != '\r'))
+        {
+            end = first + i + ch.len_utf8();
+        }
+        pages.push(&value[..end]);
+        value = &value[end..];
     }
-    if !subtitle.is_empty() && subtitle != title {
+    pages.push(value);
+    pages
+}
+
+pub(crate) fn pager((prev, next): (&str, &str), raw: bool, index: usize, count: usize, zh: bool) -> Value {
+    let mut items = Vec::new();
+    if index > 0 {
+        let name =
+            if raw { tr(zh, "上页原文", "Previous source") } else { tr(zh, "上一页", "Previous") };
+        items.push(button(prev, name, "secondary"));
+    }
+    items.push(label(&format!("num-{prev}"), &format!("{} / {count}", index + 1), soft()));
+    if index + 1 < count {
+        let name = if raw { tr(zh, "下页原文", "Next source") } else { tr(zh, "下一页", "Next") };
+        items.push(button(next, name, "secondary"));
+    }
+    row(&format!("pager-{prev}"), items)
+}
+
+pub fn card(page: usize, zh: bool, title: &str, subtitle: &str, text: &str, actions: &[String]) -> Value {
+    let mut children = vec![];
+    // 列表标题常常就是首句或它的截断版。正文只放一次，保持可选、可复制。
+    let repeats = text == title || text.strip_prefix(title).is_some_and(|rest| rest.starts_with('\n'))
+        || ((title.ends_with('…') || text.contains(['\n', '\r'])) && brief(text, 170) == title);
+    if !title.is_empty() && !repeats {
+        children.push(txt("heading", excerpt(title), 16, ink(), false));
+    }
+    if !subtitle.is_empty() && subtitle != title && subtitle != text {
         children.push(label("hint", subtitle, soft()));
     }
-    if !text.is_empty() && text != title && text != subtitle {
-        let shown = excerpt(text);
-        children.push(txt("content", shown, 15, ink(), true));
-        if shown.len() < text.len() {
-            children.push(label(
-                "shortened",
-                crate::domain::tr(
-                    zh,
-                    "仅显示开头，操作仍使用完整内容。",
-                    "Preview shortened. Actions use the full text.",
-                ),
-                soft(),
-            ));
+    if !text.is_empty() {
+        let pages = chunks(text);
+        let index = page.min(pages.len() - 1);
+        children.push(txt("content", pages[index], 15, ink(), true));
+        if pages.len() > 1 {
+            children.push(pager(("cardPrev", "cardNext"), false, index, pages.len(), zh));
         }
     }
     if !actions.is_empty() {
         children.push(controls(actions, false));
     }
-    paper("page", children, None)
+    paper(&format!("page-{page}"), children, None)
 }

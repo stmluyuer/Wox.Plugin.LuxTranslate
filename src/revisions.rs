@@ -40,6 +40,32 @@ fn slots(unit: &Unit) -> &[String] {
     }
 }
 
+pub struct Anchor {
+    pub slots: Vec<String>,
+    pub parent: String,
+}
+
+// 独立来源没有共同的修订 ID。只有全文、分段边界和目标语言均一致，才允许逐段对照采用。
+// 打开时锁定基线；后来其他行修改了同一段，仍走正常的冲突确认。重复句不按文本查找。
+pub fn align(active: &Edition, other: &Edition) -> Option<std::rc::Rc<[Anchor]>> {
+    if !active.complete() || !other.complete() || active.ambiguous || other.ambiguous
+        || active.code.is_some() || other.code.is_some() || other.range.or(other.applied_section).is_some()
+        || active.units.len() != other.units.len()
+    {
+        return None;
+    }
+    let mut anchors = Vec::with_capacity(active.units.len());
+    for (a, b) in active.units.iter().zip(&other.units) {
+        if a.fixed != b.fixed || a.before != b.before || a.source != b.source || a.continues != b.continues
+            || a.scope.as_deref().unwrap_or(active).to != b.scope.as_deref().unwrap_or(other).to
+        {
+            return None;
+        }
+        anchors.push(Anchor { slots: slots(a).to_vec(), parent: a.rev.clone() });
+    }
+    Some(anchors.into())
+}
+
 // 合译后的段可以覆盖多个槽位。不接受落在合译段中间的区间或多个可能的起点。
 pub fn locate(units: &[Unit], keys: &[String]) -> Option<Range<usize>> {
     let first = keys.first()?;
@@ -59,8 +85,8 @@ pub fn locate(units: &[Unit], keys: &[String]) -> Option<Range<usize>> {
     Some(start..starts)
 }
 
-pub fn scope_snapshot(e: &Edition) -> Box<Edition> {
-    Box::new(Edition {
+fn context_fields(e: &Edition) -> Edition {
+    Edition {
         owner: e.owner.clone(),
         provider_name: e.provider_name.clone(),
         origin: e.origin.clone(),
@@ -74,26 +100,21 @@ pub fn scope_snapshot(e: &Edition) -> Box<Edition> {
         missing_basis: e.missing_basis,
         context_kind: e.context_kind.clone(),
         ..Edition::default()
-    })
+    }
+}
+
+pub fn scope_snapshot(e: &Edition) -> Box<Edition> {
+    Box::new(context_fields(e))
 }
 
 pub fn scope_of(e: &Edition, index: Option<usize>) -> Edition {
-    let mut result = e.clone();
-    if let Some(unit) = index.and_then(|i| e.units.get(i)) {
-        if let Some(scope) = unit.scope.as_deref() {
-            result.owner.clone_from(&scope.owner);
-            result.provider_name.clone_from(&scope.provider_name);
-            result.origin.clone_from(&scope.origin);
-            result.from.clone_from(&scope.from);
-            result.to.clone_from(&scope.to);
-            result.task.clone_from(&scope.task);
-            result.tone.clone_from(&scope.tone);
-            result.references.clone_from(&scope.references);
-            result.terms.clone_from(&scope.terms);
-            result.link.clone_from(&scope.link);
-            result.missing_basis = scope.missing_basis;
-            result.context_kind.clone_from(&scope.context_kind);
-        } else if unit.no_context {
+    // 展开长文会一次生成十几行。每行只需要本段使用的依据，不必复制整篇及其他段的快照。
+    let part = index.and_then(|i| e.units.get(i));
+    let mut result = context_fields(part.and_then(|u| u.scope.as_deref()).unwrap_or(e));
+    result.from_ocr = e.from_ocr;
+    if let Some(unit) = part {
+        result.terms = match_terms(&unit.source, &result.terms);
+        if unit.no_context && unit.scope.is_none() {
             result.references.clear();
             result.link = None;
             result.context_kind.clear();
@@ -105,7 +126,7 @@ pub fn scope_of(e: &Edition, index: Option<usize>) -> Edition {
 // 全文 owner 属于首译，不一定是中断时的来源。B 补过 A 的缺段后再选 A，
 // 也不能跳过 B 的快照去找首译时的参考。
 pub fn pending_scope(e: &Edition) -> Edition {
-    let Some(cut) = e.units.iter().position(|u| u.pending) else { return e.clone() };
+    let Some(cut) = e.units.iter().position(|u| u.pending) else { return scope_of(e, None) };
     let mut result = scope_of(e, Some(cut));
     if result.link.is_some() && (e.units[cut].no_context || e.units[..cut].iter().any(|u| !u.fixed)) {
         result.references.clear();
@@ -160,8 +181,7 @@ pub struct Placement {
     candidate_rev: String,
 }
 
-pub fn placement(active: &Edition, candidate: &Edition) -> Option<Placement> {
-    let unit = candidate.units.get(candidate.range.or(candidate.applied_section)?)?;
+pub fn placement(active: &Edition, unit: &Unit) -> Option<Placement> {
     if unit.parents.is_empty() || unit.rev.is_empty() {
         return None;
     }
@@ -176,21 +196,22 @@ pub fn placement(active: &Edition, candidate: &Edition) -> Option<Placement> {
 }
 
 impl Placement {
-    pub fn apply(&self, active: &Edition, candidate: &Edition) -> Option<Edition> {
+    pub fn apply(&self, active: &Edition, unit: &Unit, title: &str) -> Option<Edition> {
         if self.conflict {
             return None;
         }
-        self.apply_confirmed(active, candidate, &self.ids)
+        self.apply_confirmed(active, unit, title, &self.ids)
     }
 
     // 覆盖冲突必须传入用户上次看见的全部修订 ID；确认期间又被改过就重新对照。
     pub fn apply_confirmed(
         &self,
         active: &Edition,
-        candidate: &Edition,
+        unit: &Unit,
+        title: &str,
         confirmed_ids: &[String],
     ) -> Option<Edition> {
-        let at = placement(active, candidate)?;
+        let at = placement(active, unit)?;
         if at.applied
             || at.ids != confirmed_ids
             || at.ids != self.ids
@@ -199,13 +220,13 @@ impl Placement {
         {
             return None;
         }
-        let mut unit = candidate.units.get(candidate.range.or(candidate.applied_section)?)?.clone();
+        let mut unit = unit.clone();
         let end = at.start + at.ids.len();
         if at.conflict {
             unit.parents = at.ids;
             unit.rev = uid();
         }
-        let mut result = splice(active, at.start..end, &[unit], &candidate.title);
+        let mut result = splice(active, at.start..end, &[unit], title);
         result.applied_section = Some(at.start);
         Some(result)
     }
@@ -254,7 +275,7 @@ pub fn add_version(d: &mut Entry, mut edition: Edition, base: Option<usize>) -> 
 
 enum BlockUpdate {
     Pending { scope: Box<Edition>, no_context: bool, failed: bool },
-    Completed(Vec<Unit>),
+    Pieces(Vec<Unit>),
 }
 
 fn block_scope(next: &Edition, u: &Unit, no_context: bool) -> Box<Edition> {
@@ -278,26 +299,32 @@ fn block_updates<'a>(base: &Edition, next: &'a Edition) -> HashMap<&'a str, Bloc
     let mut updates = HashMap::new();
     let first = next.units.iter().position(|u| !u.fixed);
     for (i, head) in next.units.iter().enumerate() {
-        if head.fixed || !head.split_from.is_empty() || !wanted.contains(head.rev.as_str()) {
+        if head.fixed || !wanted.contains(head.rev.as_str()) {
             continue;
         }
-        let update = if head.pending {
+        // 超长失败也会把原块拆成两个待译块。其他快照只跟随这一次新拆出的部分，
+        // 已经单独存在于 base 的子段会按自身 rev 处理，不能再插入一次。
+        let mut extra = next.units[i + 1..].iter().take_while(|u|
+            u.split_from == head.rev && u.pending == head.pending && !wanted.contains(u.rev.as_str())
+        ).peekable();
+        let update = if head.pending && extra.peek().is_none() {
             // 占位来自旧版本的克隆。即使本次尚无回包，已确认的换源也必须生效。
             let no_context = next.link.is_some() && first != Some(i);
             BlockUpdate::Pending { scope: block_scope(next, head, no_context), no_context, failed: head.failed }
         } else {
-            let extra = next.units[i + 1..].iter()
-                .take_while(|u| !u.pending && u.split_from == head.rev);
-            let mut completed = Vec::new();
+            let mut parts = Vec::new();
             for u in std::iter::once(head).chain(extra) {
                 let mut part = u.clone();
                 if part.rev.is_empty() {
                     part.rev = uid();
                 }
-                part.scope = Some(block_scope(next, u, u.no_context));
-                completed.push(part);
+                if part.pending {
+                    part.no_context = next.link.is_some() && (first != Some(i) || !parts.is_empty());
+                }
+                part.scope = Some(block_scope(next, u, part.no_context));
+                parts.push(part);
             }
-            BlockUpdate::Completed(completed)
+            BlockUpdate::Pieces(parts)
         };
         updates.insert(head.rev.as_str(), update);
     }
@@ -308,12 +335,27 @@ fn block_updates<'a>(base: &Edition, next: &'a Edition) -> HashMap<&'a str, Bloc
 // 不同的段，既不能沿用 next 下标，也不能拿早期快照覆盖后来采用的修订。
 pub fn resume(d: &mut Entry, base: &Edition, next: &Edition) -> bool {
     let updates = block_updates(base, next);
+    // 没有一个正文段落译成过时，这次续译就是整篇实际使用的来源和依据。
+    // 只补 units 会留下失败来源的前文，并丢掉单句的两种读法。
+    let entire = !base.instance.is_empty()
+        && base.units.iter().all(|u| u.fixed || u.pending && updates.contains_key(u.rev.as_str()));
     let mut matched = false;
     for version in &mut d.editions {
         if !version.units.iter().any(|u| u.pending && updates.contains_key(u.rev.as_str())) {
             continue;
         }
         matched = true;
+        if entire && version.instance == base.instance {
+            let mut replacement = next.clone();
+            replacement.instance.clone_from(&version.instance);
+            replacement.revised_from.clone_from(&version.revised_from);
+            for u in replacement.units.iter_mut().filter(|u| u.pending) {
+                u.scope = None;
+                u.no_context = false;
+            }
+            *version = replacement;
+            continue;
+        }
         // 释义只适用于单一正文块。换源补译若走普通翻译，不能沿用原来源的材料及标签。
         if version.code_enabled {
             version.code.clone_from(&next.code);
@@ -332,7 +374,8 @@ pub fn resume(d: &mut Entry, base: &Edition, next: &Edition) -> bool {
             }
             if u.pending {
                 match updates.get(u.rev.as_str()) {
-                    Some(BlockUpdate::Completed(parts)) => {
+                    Some(BlockUpdate::Pieces(parts)) => {
+                        waiting_here |= parts.iter().any(|p| p.pending);
                         units.extend_from_slice(parts);
                         continue;
                     }
@@ -375,18 +418,15 @@ pub struct Basis {
     pub changed: bool,
 }
 
-pub fn basis(book: &Notebook, doc: &Entry, edition: &Edition, index: Option<usize>) -> Basis {
+pub fn basis(book: &Notebook, doc: &Entry, edition: &Edition, previous: &Edition, index: Option<usize>) -> Basis {
     let part = index.and_then(|i| edition.units.get(i));
     if index.is_some() && part.is_none() {
         return Basis { unavailable: true, ..Basis::default() };
     }
-    let previous = part.and_then(|u| u.scope.as_deref()).unwrap_or(edition);
-    let omit = part.is_some_and(|u| u.no_context && u.scope.is_none());
-    let original_refs = if omit { &[][..] } else { previous.references.as_slice() };
-    let source = edition.source();
+    let original_refs = previous.references.as_slice();
     let mut references = original_refs.to_vec();
     let mut link = None;
-    if let Some(saved) = previous.link.as_ref().filter(|_| !omit) {
+    if let Some(saved) = previous.link.as_ref() {
         references.clear();
         if let Some(lane) = book.reading.as_ref().filter(|r| r.session == saved.session) {
             let mut lines = saved.lines.clone();
@@ -394,12 +434,13 @@ pub fn basis(book: &Notebook, doc: &Entry, edition: &Edition, index: Option<usiz
                 if let Some(latest) = lane.lines.iter().find(|l| l.id == line.id) {
                     line.removed |= latest.removed;
                     line.text.clone_from(&latest.text);
+                    line.context_start = latest.context_start;
                 }
                 if book.line_removed(&line.id) {
                     line.removed = true;
                 }
             }
-            let window = context_window(&lines, &source);
+            let window = context_window(&lines, &edition.source());
             references = window.references;
             if !window.used.is_empty() {
                 link = Some(Link { session: saved.session.clone(), lines: window.used });
@@ -407,7 +448,7 @@ pub fn basis(book: &Notebook, doc: &Entry, edition: &Edition, index: Option<usiz
         }
     }
     // 只重用生成时实际命中的词义；现在启用的新作品、临时词条都不能倒灌。
-    let mut terms = match_terms(part.map_or(source.as_str(), |u| u.source.as_str()), &previous.terms);
+    let mut terms = previous.terms.clone();
     let original_count = terms.len();
     terms.retain(|term| {
         let matches = |v: &Term| v.source == term.source && v.target == term.target && v.note == term.note;
@@ -428,7 +469,7 @@ pub fn basis(book: &Notebook, doc: &Entry, edition: &Edition, index: Option<usiz
             let span = &active.units[at];
             if span.iter().all(|u| u.scope.as_deref().unwrap_or(active).origin == previous.origin) {
                 let raw: String = span.iter().flat_map(|u| [u.before.as_str(), u.source.as_str()]).collect();
-                detail = raw.trim().to_owned();
+                detail = crate::text::usage_context(&raw);
             }
         }
     }

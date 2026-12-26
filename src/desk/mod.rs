@@ -6,6 +6,7 @@ mod study;
 
 use crate::{domain::*, host, pipeline, revisions, text, ui::*, App};
 pub use change::{Candidate, Change, Edit};
+use std::borrow::Cow;
 use std::rc::Rc;
 pub use study::Study;
 use wox_plugin::Context;
@@ -20,6 +21,8 @@ pub struct Focus {
     parallel: bool,
     compact: bool,
     overlay: Option<Rc<Edition>>,
+    // 只在从某一份完整译本主动打开逐句对照时建立。旧版本回看绝不按段号猜测替换范围。
+    alignment: Option<Rc<[revisions::Anchor]>>,
 }
 
 impl Focus {
@@ -35,6 +38,7 @@ impl Focus {
             parallel: false,
             compact: false,
             overlay: None,
+            alignment: None,
         }
     }
     pub fn parallel(mut self, value: bool) -> Self {
@@ -51,6 +55,40 @@ impl Focus {
             Some(self.version)
         } else {
             d.editions.iter().position(same)
+        }
+    }
+
+    // “回到重译前”可以落在旧整篇中的一段。这一段不是整篇候选，也不一定是它曾采用的段。
+    fn matches_range(&self, e: &Edition) -> bool {
+        self.section == e.range.or(e.applied_section)
+            || (e.range.or(e.applied_section).is_none() && self.alignment.is_some())
+    }
+
+    fn candidate_unit<'a>(&self, e: &'a Edition) -> Option<Cow<'a, Unit>> {
+        let i = self.section?;
+        let unit = e.units.get(i)?;
+        if e.range.or(e.applied_section) == Some(i) {
+            return Some(Cow::Borrowed(unit));
+        }
+        let anchor = self.alignment.as_ref()?.get(i)?;
+        let mut projected = unit.clone();
+        projected.slots.clone_from(&anchor.slots);
+        projected.parents = vec![anchor.parent.clone()];
+        Some(Cow::Owned(projected))
+    }
+
+    fn placement(&self, d: &Entry, e: &Edition) -> Option<revisions::Placement> {
+        if self.section.is_none() || !self.matches_range(e) || self.index(d) == Some(d.active) {
+            return None;
+        }
+        revisions::placement(d.current(), self.candidate_unit(e)?.as_ref())
+    }
+
+    fn entry_route(&self, d: &Entry) -> String {
+        if self.index(d) == Some(d.active) {
+            format!("/entry {}", d.id)
+        } else {
+            format!("/entry {} {}", d.id, self.identity)
         }
     }
 }
@@ -112,18 +150,19 @@ impl App {
         Ok((d, e))
     }
 
-    fn save_doc(&mut self, c: &Context, d: &Entry) {
+    fn save_doc(&mut self, c: &Context, d: &mut Entry) {
+        let settings = self.catalog.load(c);
+        d.memory_only |= settings.as_ref().map_or(true, |s| s.history_limit == 0);
         self.book.update(d);
-        if let Some(batch) = self.batch.as_mut().filter(|b| b.doc.id == d.id) {
+        if let Some(batch) = self.batches.get_mut(&d.id) {
             batch.doc.clone_from(d);
             // 慢源尚未完成，待全组结算再写一次，不能让慢源覆盖已采用的改动。
             return;
         }
-        let Ok(s) = self.catalog.load(c) else {
-            return;
-        };
-        if self.book.remember(c, d, &s).is_err() {
-            host::notice(c, tr(s.zh, "历史未保存，当前结果仍可用。", "History could not be saved."));
+        let saved = settings.and_then(|s| self.book.remember(c, d, &s));
+        if let Err(reason) = saved {
+            let hint = tr(self.settings.zh, "历史未保存，当前结果仍可用。", "Current result kept. History not saved.");
+            host::notice(c, format!("{hint} {reason}"));
         }
     }
 
@@ -138,17 +177,31 @@ impl App {
             return Vec::new();
         };
         self.book.current = Some(d.clone());
-        let e = d.current();
         let zh = self.settings.zh;
+        let start = if input.page == "sections" {
+            fields.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0)
+        } else {
+            0
+        };
+        let preferred = matches!(input.page.as_str(), "entry" | "sections").then(|| fields.next()).flatten();
+        let version = if let Some(wanted) = preferred {
+            let Some(index) = d.editions.iter().position(|e| e.instance == wanted) else {
+                let label = tr(zh, "打开当前采用的版本", "Open current version");
+                return vec![Row::new(self.expired(), label)
+                    .actions(vec![Action::go(label, format!("/entry {}", d.id))])];
+            };
+            index
+        } else {
+            d.active
+        };
+        let e = &d.editions[version];
         if input.page == "sections" && !pipeline::waiting_on_qualifier(&e.units) {
+            let alignment = (version != d.active).then(|| revisions::align(d.current(), e)).flatten();
+            let suffix = if version == d.active { String::new() } else { format!(" {}", e.instance) };
             let parts: Vec<_> =
                 e.units.iter().enumerate().filter(|(_, u)| !u.source.trim().is_empty()).collect();
             const SIZE: usize = 20;
-            let start = fields
-                .next()
-                .and_then(|v| v.parse::<usize>().ok())
-                .unwrap_or(0)
-                .min(parts.len().saturating_sub(1) / SIZE * SIZE);
+            let start = start.min(parts.len().saturating_sub(1) / SIZE * SIZE);
             let mut rows = Vec::new();
             for (pos, (i, u)) in parts.iter().skip(start).take(SIZE).enumerate() {
                 let row = if u.fixed {
@@ -156,13 +209,15 @@ impl App {
                         .body(&u.source)
                         .actions(vec![Action::copy(tr(zh, "复制", "Copy"), &u.source)])
                 } else {
-                    self.result_row(&d, Focus::new(&d, d.active, Some(*i)))
+                    let mut focus = Focus::new(&d, version, Some(*i));
+                    focus.alignment.clone_from(&alignment);
+                    self.result_row(&d, focus)
                 };
                 rows.push(row.score(10000 - pos as i64));
             }
             let jump = |label: &str, at: usize| {
                 Row::new(label, format!("{}–{} / {}", at + 1, (at + SIZE).min(parts.len()), parts.len()))
-                    .actions(vec![Action::go(label, format!("/sections {} {at}", d.id))])
+                    .actions(vec![Action::go(label, format!("/sections {} {at}{suffix}", d.id))])
             };
             if start + SIZE < parts.len() {
                 rows.push(jump(tr(zh, "下一页", "Next page"), start + SIZE));
@@ -172,16 +227,23 @@ impl App {
             }
             let label = tr(zh, "返回全文", "Full text");
             rows.push(
-                Row::new(label, "").actions(vec![Action::go(label, format!("/entry {}", d.id))]).score(1),
+                Row::new(label, "").actions(vec![Action::go(label, format!("/entry {}{suffix}", d.id))]).score(1),
             );
             return rows;
         }
+        // 从历史搜索打开旧版时只把命中行排在前面，不替用户更改当前采用的译本。
+        let e = d.current();
         let mut rows = vec![self.result_row(&d, Focus::new(&d, d.active, None)).score(1000)];
         for pending in self.candidates.iter().rev().filter(|v| v.belongs_to(&d)) {
             rows.push(self.candidate_row(pending.clone()).score(990));
         }
         for i in (0..d.editions.len()).rev().filter(|i| *i != d.active) {
-            rows.push(self.result_row(&d, Focus::new(&d, i, None)).score(980 - rows.len() as i64));
+            let row = self.result_row(&d, Focus::new(&d, i, None));
+            if preferred == Some(d.editions[i].instance.as_str()) {
+                rows.insert(0, row.score(1010));
+            } else {
+                rows.push(row.score(980 - rows.len() as i64));
+            }
         }
         if rows.len() == 1
             && !e.ambiguous
@@ -218,8 +280,11 @@ impl App {
             {
                 row.doc.clone_from(doc);
                 q.id.clone_from(&p.id);
+                std::mem::swap(next, old);
+            } else if before.identity == f.identity && before.section != f.section {
+                // 只在同一译本的全文和分段之间共享阅读位置，不传给另一份译文。
+                std::mem::swap(next, old);
             }
-            std::mem::swap(next, old);
         }
         self.replace(row);
         Ok(())
@@ -297,7 +362,7 @@ impl App {
         } else {
             self.book.undo(&mut d);
         }
-        self.save_doc(c, &d);
+        self.save_doc(c, &mut d);
         self.sync_after_edit(c, id, &d, &before, f.section)
     }
 
@@ -314,18 +379,27 @@ impl App {
         if index == doc.active {
             return self.show_active(id, &f.entry, f.section);
         }
+        if !f.matches_range(e)
+            || (whole && e.applied_section.is_none())
+            || ((whole || f.section.is_none()) && !e.complete())
+        {
+            return Err(self.expired());
+        }
         let zh = self.settings.zh;
         let mut d = doc.clone();
         let current = doc.current().clone();
         let mut section = None;
-        if let Some(range) = e.range.or(e.applied_section).filter(|_| !whole) {
-            let unit = e.units.get(range).ok_or_else(|| self.expired())?;
+        if let Some(range) = f.section.filter(|_| !whole) {
+            let mut unit = f.candidate_unit(e).filter(|u| !u.pending).ok_or_else(|| self.expired())?;
+            if f.alignment.is_some() && unit.scope.is_none() {
+                unit.to_mut().scope = Some(Box::new(revisions::scope_of(e, Some(range))));
+            }
             let entry = d.id.clone();
             let back = Action::new(tr(zh, "保留当前版本", "Keep current"), move |app, _, id| {
                 app.show_active(id, &entry, None)
             });
             let copy = Action::copy(tr(zh, "复制候选", "Copy candidate"), &unit.text);
-            let Some(at) = revisions::placement(&current, e) else {
+            let Some(at) = revisions::placement(&current, &unit) else {
                 self.replace(
                     Row::new(
                         tr(
@@ -380,13 +454,13 @@ impl App {
                 return Ok(());
             }
             let mut merged = if let Some(ids) = confirm.filter(|_| at.conflict) {
-                at.apply_confirmed(&current, e, ids)
+                at.apply_confirmed(&current, &unit, &e.title, ids)
             } else {
-                at.apply(&current, e)
+                at.apply(&current, &unit, &e.title)
             }
             .ok_or_else(|| self.expired())?;
             section = Some(at.start);
-            if e.applied_section.is_some() {
+            if e.applied_section.is_some() || f.alignment.is_some() {
                 index = revisions::add_version(&mut d, merged, Some(index));
             } else {
                 merged.instance.clone_from(&d.editions[index].instance);
@@ -394,7 +468,7 @@ impl App {
             }
         }
         self.book.choose(&mut d, index);
-        self.save_doc(c, &d);
+        self.save_doc(c, &mut d);
         self.sync_after_edit(c, id, &d, &current, section)
     }
 }

@@ -2,12 +2,14 @@ use super::*;
 
 const INPUT: &str = "lux.input";
 const IDLE: &str = "lux.idle";
+const PAINT: &str = "lux.paint";
 
 #[derive(Default)]
 pub struct Timers {
     input_row: Option<String>,
     ready: bool,
     idle_at: Option<u64>,
+    paint_at: Option<u64>,
 }
 
 impl Timers {
@@ -74,9 +76,19 @@ impl App {
             if self.timers.idle_at.take().is_some() {
                 clear(&self.ctx, IDLE);
             }
+            if self.timers.paint_at.take().is_some() {
+                clear(&self.ctx, PAINT);
+            }
             return;
         };
         self.ensure_idle_alarm(deadline);
+    }
+
+    // 所有面板共用一次临时唤醒。只补画最后一个被合并的帧，不续发、不重试。
+    pub(super) fn defer_frame(&mut self, at: u64) {
+        if self.timers.paint_at.is_none() && arm(&self.ctx, CreateAlarmOption::at(PAINT, at as i64)) {
+            self.timers.paint_at = Some(at);
+        }
     }
 
     pub(super) fn ensure_idle_alarm(&mut self, deadline: u64) -> bool {
@@ -102,6 +114,10 @@ impl App {
             IDLE if self.timers.idle_at == Some(alarm.scheduled_at as u64) => {
                 self.timers.idle_at = None;
                 self.expire_idle(c);
+            }
+            PAINT if self.timers.paint_at == Some(alarm.scheduled_at as u64) => {
+                self.timers.paint_at = None;
+                self.flush_frames();
             }
             _ => {}
         }

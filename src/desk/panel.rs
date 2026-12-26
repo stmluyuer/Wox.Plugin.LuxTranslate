@@ -17,7 +17,8 @@ fn previous_translation<'a>(d: &'a Entry, e: &Edition, section: Option<usize>) -
         if e.range != Some(index) {
             return None;
         }
-        Some(revisions::locate(&base.units, &e.units.get(index)?.slots)?)
+        let slots = if e.revised_slots.is_empty() { &e.units.get(index)?.slots } else { &e.revised_slots };
+        Some(revisions::locate(&base.units, slots)?)
     } else {
         None
     };
@@ -45,7 +46,7 @@ impl App {
                     Row::new(format!("§{} · {label}", i + 1), view::brief(&u.source, 68))
                         .body(&u.source)
                         .actions(vec![
-                            Action::go(t("回全文续译", "Resume from whole text"), format!("/entry {}", d.id)),
+                            Action::go(t("回全文续译", "Resume from whole text"), f.entry_route(d)),
                             Action::copy(t("复制原文", "Copy source"), &u.source),
                         ]);
                 row.focus = Some(f);
@@ -58,11 +59,10 @@ impl App {
         } else {
             revisions::scope_of(e, f.section)
         };
-        let basis = revisions::basis(&self.book, d, &scope, f.section);
+        let basis = revisions::basis(&self.book, d, e, &scope, f.section);
         let candidate = index != d.active;
         let parallel = f.parallel && f.section.is_none() && d.prior.is_empty();
-        let placement =
-            if candidate && f.section.is_some() { revisions::placement(d.current(), e) } else { None };
+        let placement = f.placement(d, e);
         let waiting = !e.complete() && pipeline::waiting_on_qualifier(&e.units);
         let done = e.complete() || (f.section.is_some() && !waiting);
         let qualifier = pipeline::qualifier_end(&e.units).is_some();
@@ -70,23 +70,36 @@ impl App {
         let interpretations =
             if done && f.section.is_none() { text::alternatives(e, &target, zh) } else { String::new() };
         let has_two = !interpretations.is_empty();
-        let copy = if has_two {
-            target.clone()
-        } else {
-            reading.as_ref().map_or_else(|| target.clone(), |r| r.fresh.clone())
-        };
-        let mut notes = match (done, &e.code) {
+        let copy = text::copy_target(&target, reading.as_ref(), has_two);
+        let translated = done && selected.map_or_else(|| e.units.iter().any(|u| !u.fixed), |u| !u.fixed);
+        let mut notes = match (translated, &e.code) {
             (false, _) => Vec::new(),
             (true, Some(CodeReading::Name { words, .. })) => text::quality_notes(words, &target, zh),
-            (true, Some(CodeReading::Direct { words, note })) => {
-                // 只核对送译词串和服务正文，不把本地说明中的数量和疑似拼写当作译文。
-                let body = target.trim_end().strip_suffix(note.as_str()).unwrap_or(&target);
-                text::quality_notes(words, body.trim_end(), zh)
+            (true, Some(CodeReading::Direct { words, gap })) => {
+                let mut notes = text::quality_notes(words, &target, zh);
+                if let Some(gap) = gap {
+                    notes.push(match gap {
+                        CodeGap::Fields(names) => {
+                            let label = t("拼写存疑，未译：", "Unclear spelling, skipped: ");
+                            format!("{label}{}", names.join(t("、", ", ")))
+                        }
+                        CodeGap::Calls => t("仅译可辨名称，另有内容未识别。", "Some names could not be identified.").into(),
+                    });
+                }
+                notes
             }
+            (true, Some(CodeReading::Fields { .. })) => Vec::new(),
+            _ if f.section.is_none() => text::edition_notes(e, &raw, &target, zh),
             _ => text::quality_notes(&raw, &target, zh),
         };
-        let identity = text::identity_notice(&raw, &target, &scope.from, &scope.to, zh);
-        let spelling = if done && e.from_ocr {
+        let identity = if translated {
+            text::identity_notice(&raw, &target, &scope.from, &scope.to, zh)
+        } else {
+            String::new()
+        };
+        // 识别错字本身就可能导致译源破坏标记。失败时仍可改稿，但不把“续译”
+        // 偷换成重新发送已经译完的段落。
+        let spelling = if e.from_ocr && (done || e.units.iter().all(|u| u.fixed || u.pending)) {
             text::code::ocr_spelling(&raw)
         } else {
             None
@@ -98,7 +111,7 @@ impl App {
             );
         } else if done && !identity.is_empty() {
             notes.insert(0, identity);
-        } else if done && e.from_ocr && raw.trim() == target.trim() && e.units.iter().any(|u| !u.fixed) {
+        } else if translated && e.from_ocr && raw.trim() == target.trim() {
             notes.insert(0, t("译文与识别原文相同", "Translation matches the OCR text").into());
         } else if done
             && scope.references.is_empty()
@@ -119,7 +132,14 @@ impl App {
                 t("参考已更正 · 下次重译用新原文", "Context corrected for the next revision").into(),
             );
         }
-        if placement.as_ref().is_some_and(|p| p.conflict) {
+        if candidate && f.section.is_some() && placement.is_none() {
+            let msg = if f.matches_range(e) {
+                t("分段已改变 · 无法单独采用此段", "Sections changed · Cannot adopt this range")
+            } else {
+                t("旧版选段 · 仅供对照", "Previous section · For comparison only")
+            };
+            notes.insert(0, msg.into());
+        } else if placement.as_ref().is_some_and(|p| p.conflict) {
             notes.insert(
                 0,
                 t("同一处已有修改 · 采用前对照", "Overlapping changes · Compare before replacing").into(),
@@ -180,29 +200,30 @@ impl App {
             if has_two {
                 body.clone()
             } else {
-                copy.clone()
+                copy.to_owned()
             }
-        } else if d.editions.len() > 1 || e.error.is_empty() {
+        } else if e.error.is_empty() {
             t("翻译未完成", "Translation incomplete").into()
         } else {
             e.error.clone()
         });
         let mode = e.code.as_ref().filter(|_| f.section.is_none()).map(|m| m.label(zh));
-        let mut meta = vec![section, info(&scope)];
+        let local = e.units.iter().all(|u| u.fixed);
+        let mut meta = vec![section];
+        if !local {
+            meta.push(info(&scope));
+        }
         if !candidate && done && !parallel && d.editions.len() > 1 {
             meta.insert(0, t("当前采用", "Current version").into());
+        }
+        if d.memory_only && self.settings.history_limit > 0 {
+            meta.push(t("此任务不写入历史", "This task stays in memory").into());
         }
         if let Some(label) = mode {
             meta.push(label.into());
         }
         if f.section.is_none() {
-            let mut providers = Vec::new();
-            for u in e.units.iter().filter(|u| !u.fixed && !u.pending) {
-                let name = u.scope.as_deref().unwrap_or(e).provider_name.as_str();
-                if !providers.contains(&name) {
-                    providers.push(name);
-                }
-            }
+            let providers = e.translated_by(None);
             if providers.len() > 1 || providers.first().is_some_and(|p| *p != scope.provider_name.as_str()) {
                 meta.push(format!("{}{}", t("已译段：", "Translated by: "), providers.join(" + ")));
             }
@@ -224,11 +245,11 @@ impl App {
         if qualifier {
             meta.push(t("含限制条件，请看完整译文", "Conditions apply · Read in full").into());
         }
-        if e.units.iter().all(|u| u.fixed) {
+        if local {
             meta.push(if pipeline::fixed_name(e).is_some() {
-                t("原样保留 · 可在操作中翻译名称", "Kept unchanged · Translate name in actions").into()
+                t("本地保留 · 可在操作中翻译名称", "Kept locally · Translate name in actions").into()
             } else {
-                t("原样保留 · 无须翻译", "Kept unchanged").into()
+                t("本地保留 · 未发送", "Kept locally · Nothing sent").into()
             });
         }
         if !used.is_empty() {
@@ -236,6 +257,9 @@ impl App {
         }
         if !scope.terms.is_empty() {
             meta.push(format!("{}{}", t("词条 ", "Terms "), scope.terms.len()));
+        }
+        if let Some(note) = e.mode_note.filter(|_| f.section.is_none() && !local) {
+            meta.push(note.label(zh).to_owned());
         }
         let detail = joined(meta);
         let subtitle = if (parallel && !e.unchanged) || (!done && d.editions.len() > 1) {
@@ -255,7 +279,7 @@ impl App {
             &raw,
             &target,
             done,
-            &copy,
+            copy,
             reading.is_some(),
             has_two,
         );
@@ -377,11 +401,15 @@ impl App {
             withheld: waiting,
             reading: inline,
             show_source: self.settings.details || f.section.is_some() || !done,
-            lookup: done
-                && self
-                    .settings
-                    .source("index9")
-                    .is_some_and(|p| p.origin == scope.origin && self.book.ok(p)),
+            lookup: match self.settings.source("index9") {
+                Some(p) if done && !local => {
+                    // 全文可能由多个来源补齐。不能把另一来源的段落当成已发给 9B 的正文。
+                    let same = selected.map(std::slice::from_ref).unwrap_or(&e.units).iter()
+                        .filter(|u| !u.fixed).all(|u| u.scope.as_deref().unwrap_or(e).origin == p.origin);
+                    if same && self.book.ok(p) { native::Lookup::Direct } else { native::Lookup::Confirm }
+                }
+                _ => native::Lookup::Off,
+            },
             reference_target: self
                 .settings
                 .source(&self.note_provider(&scope))

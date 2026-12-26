@@ -54,9 +54,21 @@ pub fn connected(c: &Context, sources: &[Source]) -> bool {
     if names.is_empty() {
         return true;
     }
+    network_hosts(c, sources).is_some_and(|allowed| names.iter().all(|h| allowed.contains(h)))
+}
+
+// 发送范围页一次读取许可，避免为表格里每个自配模型重复跨越 WASM 边界。
+pub fn network_hosts(c: &Context, sources: &[Source]) -> Option<Vec<String>> {
+    if !sources.iter().any(Source::general) {
+        return Some(Vec::new());
+    }
     let grants = WoxApi.list_network_permissions(c, ListNetworkPermissionsOption::default());
-    grants.success
-        && names.iter().all(|h| grants.manifest_hosts.contains(h) || grants.granted_hosts.contains(h))
+    if !grants.success {
+        return None;
+    }
+    let mut allowed = grants.manifest_hosts;
+    allowed.extend(grants.granted_hosts);
+    Some(allowed)
 }
 
 // 只从操作/表单调用，不能把普通 Query 或网络事件当成新的用户授权。
@@ -78,8 +90,24 @@ pub fn authorize(c: &Context, sources: &[Source], zh: bool) -> Result<(), String
     }
 }
 
+// 只随本次任务移动，不存到来源配置、译文、历史或重试快照里。
+pub struct Once {
+    id: String,
+    origin: String,
+}
+
+impl Once {
+    fn for_source(p: &Source) -> Self {
+        Self { id: p.id.clone(), origin: p.origin.clone() }
+    }
+
+    pub fn covers(&self, p: &Source) -> bool {
+        self.id == p.id && self.origin == p.origin
+    }
+}
+
 impl App {
-    pub fn permit(&mut self, c: &Context, sources: &[Source]) -> Result<(), String> {
+    fn approve_hosts(&mut self, c: &Context, sources: &[Source]) -> Result<(), String> {
         let latest = self.catalog.load(c)?;
         for source in sources {
             let Some(current) = latest.source(&source.id).filter(|p| p.origin == source.origin) else {
@@ -92,7 +120,21 @@ impl App {
             };
             engine::validate(current, &latest)?;
         }
-        authorize(c, sources, latest.zh)?;
+        authorize(c, sources, latest.zh)
+    }
+
+    pub fn permit_once(&mut self, c: &Context, p: &Source) -> Result<Once, String> {
+        self.approve_hosts(c, std::slice::from_ref(p))?;
+        Ok(Once::for_source(p))
+    }
+
+    pub fn permit_each_once(&mut self, c: &Context, sources: &[Source]) -> Result<Vec<Once>, String> {
+        self.approve_hosts(c, sources)?;
+        Ok(sources.iter().map(Once::for_source).collect())
+    }
+
+    pub fn permit(&mut self, c: &Context, sources: &[Source]) -> Result<(), String> {
+        self.approve_hosts(c, sources)?;
         if sources.iter().any(|p| !self.book.ok(p)) {
             self.book.allow(c, sources)?;
         }

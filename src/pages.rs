@@ -12,6 +12,14 @@ fn refresh(c: &Context) {
     WoxApi.refresh_query(c, RefreshQueryParam::default().preserve_selected_index(true));
 }
 
+pub(crate) fn jump(label: &str, range: &str, offset: usize) -> Row {
+    Row::new(label, range).actions(vec![Action::new(label, move |app, ctx, _| {
+        app.list_offset = offset;
+        WoxApi.refresh_query(ctx, RefreshQueryParam::default().preserve_selected_index(false));
+        Ok(())
+    })])
+}
+
 fn commands(zh: bool) -> &'static str {
     tr(zh, "更多功能与快捷键", "More features & shortcuts")
 }
@@ -31,6 +39,36 @@ fn ranked(rows: Vec<Row>) -> Vec<Row> {
 
 fn link(title: &str, route: &str, sub: impl Into<String>, body: impl Into<String>, action: &str) -> Row {
     Row::new(title, sub).body(body).actions(vec![Action::go(action, route)])
+}
+
+// 仅给命中行截取附近的上下文。大小写折叠可能改变字节数（如 İ），不能把折叠后的下标切回原文。
+fn near_match<'a>(text: &'a str, filter: &str, fold: bool) -> Option<&'a str> {
+    if filter.is_empty() {
+        return None;
+    }
+    let at = if !fold {
+        text.find(filter)?
+    } else {
+        let pos = text.to_lowercase().find(filter)?;
+        if text.is_ascii() {
+            pos
+        } else {
+            let mut end = 0;
+            text.char_indices().find_map(|(i, ch)| {
+                end += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+                (pos < end).then_some(i)
+            })?
+        }
+    };
+    let start = text[..at].char_indices().rev().nth(24).map_or(0, |(i, _)| i);
+    Some(&text[start..])
+}
+
+fn matched_brief(text: &str, hit: Option<&str>, limit: usize) -> String {
+    match hit {
+        Some(tail) if tail.len() < text.len() => format!("…{}", brief(tail, limit - 1)),
+        _ => brief(text, limit),
+    }
 }
 
 // WASI 没有宿主的本地时区，须标明 UTC，避免把零时区当成本地时间。
@@ -96,7 +134,8 @@ impl App {
             "literal" => vec![
                 link(
                     t("未识别指令 · 未发送", "Unknown command · Not sent"),
-                    &format!("/text {text}"),
+                    // 只转义未识别的后缀，前面的单次来源、语言、/once 等选择仍然有效。
+                    &format!("{}/text {text}", self.query.search.strip_suffix(text).unwrap_or("")),
                     brief(text, 100),
                     text,
                     t("按原文翻译", "Translate literally"),
@@ -131,7 +170,7 @@ impl App {
                 let cancel = Action::new(t("确认取消", "Confirm cancellation"), move |app, ctx, _| {
                     // 用户确认期间旧截图可能已完成；只能取消打开确认页时那一条。
                     if app.shot_id().as_deref() == Some(id.as_str()) {
-                        app.cancel_batch(ctx);
+                        app.cancel_shot(ctx);
                     }
                     refresh(ctx);
                     Ok(())
@@ -170,48 +209,113 @@ impl App {
     }
 
     fn history_page(&self, recent: bool, text: &str) -> Vec<Row> {
+        const SIZE: usize = 30;
         let zh = self.settings.zh;
         let t = |cn, en| tr(zh, cn, en);
         let docs = if recent { &self.book.recent } else { &self.book.archive };
         let state = self.retention(recent);
         let filter = text.to_lowercase();
+        let fold = filter.to_uppercase() != filter;
+        let start = if recent { 0 } else { self.list_offset };
+        let skip = if filter.is_empty() { start } else { 0 };
+        let mut matched = skip;
+        let mut more = false;
         let mut rows = Vec::new();
-        for doc in docs {
-            let Some(e) = doc.editions.get(doc.active) else { continue };
-            let raw = e.source();
-            let waiting = waiting_on_qualifier(&e.units);
-            let done = e.complete() && !waiting;
-            let translated = if waiting {
-                t("限制条件未译完 · 续译后查看", "Pending conditions · Resume to read").to_owned()
-            } else if !done {
-                crate::pipeline::interrupted_text(e, zh)
-            } else {
-                e.target()
-            };
-            if !filter.is_empty()
-                && ![&raw, &translated, &e.provider_name].iter().any(|s| s.to_lowercase().contains(&filter))
-            {
+        // 搜索范围仍是全部历史，只为本页创建 WoxView 和持有全文的操作回调。
+        for doc in docs.iter().skip(skip) {
+            // 每次翻译只列一次：优先当前版，其次是最近的命中版本。局部候选只展示实改的段，
+            // 不把它携带的旧整篇快照当作这次检索的结果。
+            let matches = |s: &str| s.contains(&filter) || fold && s.to_lowercase().contains(&filter);
+            let versions = std::iter::once(doc.active)
+                .chain((0..doc.editions.len()).rev().filter(|i| *i != doc.active));
+            let hit = versions.filter_map(|i| {
+                let e = doc.editions.get(i)?;
+                let section = if i == doc.active { None } else { e.range.or(e.applied_section) };
+                let waiting = waiting_on_qualifier(&e.units);
+                let (raw, translated, done) = if let Some(index) = section {
+                    let u = e.units.get(index)?;
+                    (u.source.clone(), u.text.clone(), !u.pending && !waiting)
+                } else {
+                    let done = e.complete() && !waiting;
+                    let text = if done { e.target() } else { crate::pipeline::interrupted_text(e, zh) };
+                    (e.source(), text, done)
+                };
+                let translated = if waiting {
+                    t("限制条件未译完 · 续译后查看", "Pending conditions · Resume to read").to_owned()
+                } else {
+                    translated
+                };
+                let providers = e.translated_by(section);
+                let provider = if providers.is_empty() { e.provider_name.clone() } else { providers.join(" + ") };
+                (filter.is_empty() || matches(&raw) || matches(&translated) || matches(&provider)
+                    || (done && section.is_none() && e.ambiguous && matches(&e.alternative)))
+                    .then_some((i, e, section, raw, translated, done, provider))
+            }).next();
+            let Some((i, e, section, raw, translated, done, provider)) = hit else { continue };
+            if matched < start {
+                matched += 1;
                 continue;
             }
+            if rows.len() == SIZE {
+                more = true;
+                break;
+            }
             let from = if e.from_ocr { "OCR · " } else { "" };
+            let scope = section.and_then(|n| e.units[n].scope.as_deref()).unwrap_or(e);
             let mut meta =
-                format!("{} · {} · {from}{} → {}", timestamp(doc.time), e.provider_name, e.from, e.to);
+                format!("{} · {provider} · {from}{} → {}", timestamp(doc.time), scope.from, scope.to);
+            if i != doc.active {
+                let label = section.map_or_else(|| t("非当前版", "Other version").to_owned(),
+                    |n| format!("{} §{}", t("局部候选", "Alternative"), n + 1));
+                meta = format!("{label} · {meta}");
+            }
             if doc.editions.len() > 1 {
                 meta.push_str(&format!(" · {}{}", t("版本数：", "Versions: "), doc.editions.len()));
             }
-            let title = if done {
-                brief(&translated, 170)
+            let reading = if done && section.is_none() && !e.ambiguous {
+                crate::text::reading_view(&e.units, zh)
+            } else { None };
+            let interpretations = if done && section.is_none() && e.ambiguous {
+                Some(crate::text::alternatives(e, &translated, zh))
+            } else { None };
+            let visible = interpretations.as_ref().unwrap_or_else(|| reading.as_ref().map_or(&translated, |r| &r.preview));
+            let target_hit = near_match(visible, &filter, fold);
+            let raw_hit = near_match(&raw, &filter, fold);
+            let title = if let Some(text) = &interpretations {
+                brief(text, 170)
+            } else if done {
+                let summary = reading.as_ref().map_or(&translated, |r| &r.fresh);
+                if target_hit.is_some() && !matches(&brief(summary, 170)) {
+                    matched_brief(visible, target_hit, 170)
+                } else {
+                    brief(summary, 170)
+                }
             } else {
-                format!("{}{}", t("未完成 · ", "Incomplete · "), brief(&raw, 100))
+                format!("{}{}", t("未完成 · ", "Incomplete · "), matched_brief(&raw, raw_hit, 100))
             };
-            let sub = format!("{meta} · {}", brief(&raw, 100));
-            let mut actions =
-                vec![Action::go(t("打开译本", "Open translation"), format!("/entry {}", doc.id))];
-            if done {
+            let sub = format!("{meta} · {}", matched_brief(&raw, raw_hit, 100));
+            let mut actions = vec![if i == doc.active {
+                Action::go(t("打开译本", "Open translation"), format!("/entry {}", doc.id))
+            } else {
+                Action::go(t("打开匹配版本", "Open matching version"), format!("/entry {} {}", doc.id, e.instance))
+            }];
+            if let Some(read) = &reading {
+                actions.push(Action::copy(t("复制本屏新句", "Copy new text"), &read.fresh));
+                actions.push(Action::copy(t("复制整屏 · 含重复部分", "Copy full text including overlap"), &translated));
+            } else if interpretations.is_some() {
+                actions.push(Action::copy(t("复制独立句译文", "Copy standalone reading"), &translated));
+                if !e.alternative.is_empty() {
+                    actions.push(Action::copy(t("复制接上句的完整译法", "Copy continued reading"), &e.alternative));
+                }
+            } else if done {
                 actions.push(Action::copy(t("复制译文", "Copy translation"), &translated));
             }
-            let mut body = excerpt(&translated).to_owned();
-            let mut shortened = body.len() < translated.len();
+            let sample = excerpt(visible);
+            let mut shortened = sample.len() < visible.len();
+            let mut body = match target_hit {
+                Some(tail) if shortened && !matches(sample) => format!("…{}", excerpt(tail)),
+                _ => sample.to_owned(),
+            };
             if !done || self.settings.details {
                 if !body.is_empty() {
                     body.push_str("\n\n");
@@ -232,6 +336,13 @@ impl App {
                     .card_buttons(0)
                     .score(2000 - rows.len() as i64),
             );
+        }
+        let range = format!("{}–{} · {state}", start + 1, start + rows.len());
+        if more {
+            rows.push(jump(t("下一页 · 更早的译文", "Next page · Older translations"), &range, start + SIZE).score(200));
+        }
+        if start > 0 {
+            rows.push(jump(t("上一页 · 较新的译文", "Previous page · Newer translations"), &range, start.saturating_sub(SIZE)).score(190));
         }
         if !filter.is_empty() {
             let name = if rows.is_empty() {
@@ -314,7 +425,9 @@ impl App {
     }
 
     fn target_names(&self) -> Vec<String> {
-        if self.settings.visible.is_empty() {
+        if let Some(issue) = &self.settings.filter_issue {
+            vec![issue.clone()]
+        } else if self.settings.visible.is_empty() {
             vec![self.source_name(&self.settings.default_id)]
         } else {
             self.settings.visible.iter().map(|id| self.source_name(id)).collect()
@@ -343,17 +456,24 @@ impl App {
             t("撤回会结束连读、取消待补框和进行中的截图翻译。已经发出的内容无法撤回。",
               "Revoking ends reading and cancels pending references and screenshot translation. Sent content cannot be recalled."),
         ].join("\n\n");
-        let revoke =
-            Action::new(t("撤回全部文字授权", "Revoke text permissions"), move |app, ctx, _| {
-                app.cancel_all(ctx);
-                app.book.revoke(ctx)?;
-                host::notice(
-                    ctx,
-                    tr(zh, "已撤回 · 下次发送前会询问", "Revoked. The next request will ask again."),
-                );
-                refresh(ctx);
+        let revoke = Action::new(t("撤回全部文字授权…", "Revoke text permissions…"), {
+            let summary = summary.clone();
+            move |app, _, id| {
+                let keep = Action::go(tr(zh, "保留授权", "Keep permissions"), "/access");
+                let confirm = Action::new(tr(zh, "确认撤回", "Confirm revoke"), move |app, ctx, _| {
+                    app.cancel_all(ctx);
+                    app.book.revoke(ctx).map_err(|reason| format!("{} {reason}", tr(zh,
+                        "已在本次运行中停止授权，撤回未能保存。", "Revoked in this session only. Could not save.")))?;
+                    host::notice(ctx, tr(zh, "已撤回 · 下次发送前会询问", "Revoked. The next request will ask again."));
+                    refresh(ctx);
+                    Ok(())
+                }).key("ctrl+enter");
+                app.replace(Row::new(tr(zh, "撤回全部文字授权？", "Revoke all text permissions?"),
+                    tr(zh, "回车保留 · Ctrl+Enter 撤回", "Enter keeps · Ctrl+Enter revokes"))
+                    .body(&summary).actions(vec![keep, confirm]).id(id));
                 Ok(())
-            });
+            }
+        });
         let reset = Action::new(t("恢复默认", "Reset"), |app, ctx, _| {
             app.catalog.use_default(ctx)?;
             app.go(ctx, "");
@@ -364,12 +484,13 @@ impl App {
                 t("文字发送授权", "Text sharing"),
                 format!(
                     "{}{}",
-                    t("回车撤回全部授权 · 已授权来源：", "Enter to revoke all · Authorized providers: "),
+                    t("回车管理授权 · 已授权来源：", "Enter to manage · Authorized providers: "),
                     granted.len()
                 ),
             )
             .body(summary)
             .actions(vec![revoke])
+            .card_buttons(1)
             .score(300),
             Row::new(
                 t("恢复单一默认来源", "Reset provider filter"),
@@ -384,7 +505,7 @@ impl App {
                 self.target_names().join("\n")
             ))
             .actions(vec![reset])
-            .score(200),
+            .score(if self.settings.filter_issue.is_some() { 325 } else { 200 }),
             link(
                 t("选择来源", "Select providers"),
                 "",
@@ -397,6 +518,7 @@ impl App {
             ),
         ];
         // 查看授权只读取状态。按下某个服务的动作才请求 Wox 联网许可，并记下该服务的文字许可。
+        let network_hosts = host::network_hosts(c, &self.settings.sources);
         for src in &self.settings.sources {
             let label = self.source_name(&src.id);
             if let Err(reason) = engine::validate(src, &self.settings) {
@@ -413,9 +535,12 @@ impl App {
                 continue;
             }
             let allowed = self.book.ok(src);
-            let connected = host::connected(c, std::slice::from_ref(src));
+            let connected = !src.general() || network_hosts.as_ref().is_some_and(|hosts|
+                engine::host(src).is_ok_and(|h| hosts.contains(&h)));
             let network = if connected {
                 t("主机联网：已允许", "Network: allowed")
+            } else if network_hosts.is_none() {
+                t("主机联网：无法读取许可", "Network: cannot read permissions")
             } else {
                 t("主机联网：需向 Wox 申请", "Network: Wox permission required")
             };
@@ -679,7 +804,9 @@ impl App {
             rows.push(self.open_page(t("查看正在翻译的截图", "View ongoing translation"), "/last"));
         }
         // 即使用户只看结果行，也要提前知道会将同一段原文发给多家服务。
-        let prompt = if let Some(reading) = &self.book.reading {
+        let following = self.book.reading.as_ref().filter(|_| !self.catalog.outside_reading()
+            && self.settings.filter_issue.is_none());
+        let prompt = if let Some(reading) = following {
             format!("{}{}", t("连读中 · ", "Reading · "), reading.label)
         } else if multi {
             format!(
@@ -707,9 +834,15 @@ impl App {
             Action::go(commands(zh), "/help"),
         ]);
         let mut detail = Vec::new();
+        if self.settings.filter_issue.is_some() {
+            detail.push(targets[0].clone());
+        } else if self.book.reading.is_some() && following.is_none() {
+            detail.push(t("已切换来源，不附连读前文。退出本次查询后恢复连读。",
+                "Provider changed. No reading context until you leave this query.").to_owned());
+        }
         if multi {
             detail.push(targets.join("\n"));
-            if self.book.reading.is_some() {
+            if following.is_some() {
                 detail.push(
                     t(
                         "退出连读后，文字会分别发给以上来源。",

@@ -71,6 +71,8 @@ pub struct Settings {
     pub default_id: String,
     pub visible: Vec<String>,
     pub sources: Vec<Source>,
+    pub filter_issue: Option<String>,
+    pub model_issue: Option<String>,
     pub from: String,
     pub to: String,
     pub pair: String,
@@ -143,6 +145,9 @@ pub struct Term {
 pub struct ReadingLine {
     pub id: String,
     pub text: String,
+    // 本地比对重叠仍用整屏，自动附给模型的完整句只能取自最后一个保护项之后。
+    #[serde(skip)]
+    pub context_start: usize,
     #[serde(skip_serializing_if = "is_false")]
     pub removed: bool,
 }
@@ -163,6 +168,7 @@ pub struct Reading {
     pub label: String,
     pub pid: i64,
     pub at: u64,
+    pub last_order: u64,
     pub from: String,
     pub to: String,
     pub lines: Vec<ReadingLine>,
@@ -188,11 +194,21 @@ pub struct Usage {
     pub text: String,
 }
 
+#[derive(Clone, Copy)]
+pub enum Qualifier {
+    None,
+    Here,
+    WithNext,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Unit {
     pub before: String,
     pub source: String,
+    // 只缓存本段原文中的限制提示。翻译拆句或人工改写会生成新 Unit，不能缓存易变的段号。
+    #[serde(skip)]
+    pub qualifier: std::cell::OnceCell<Qualifier>,
     pub text: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub rev: String,
@@ -224,22 +240,56 @@ pub struct Unit {
 #[derive(Clone, PartialEq, Eq)]
 pub enum CodeReading {
     Name { words: String, manual: bool },
-    Fields,
+    Fields { declarations: String },
     Calls,
-    Direct { words: String, note: String },
+    Direct { words: String, gap: Option<CodeGap> },
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum CodeGap {
+    Fields(Vec<String>),
+    Calls,
 }
 
 impl CodeReading {
     pub fn label(&self, zh: bool) -> &'static str {
         match self {
             Self::Name { .. } | Self::Direct { .. } => tr(zh, "名称直译", "Name translation"),
-            Self::Fields => tr(zh, "字段释义", "Field meanings"),
+            Self::Fields { .. } => tr(zh, "字段释义", "Field meanings"),
             Self::Calls => tr(zh, "操作释义", "Call meanings"),
         }
     }
 
     pub fn manual(&self) -> bool {
         matches!(self, Self::Name { manual: true, .. })
+    }
+
+    pub fn material(&self) -> Option<&str> {
+        match self {
+            Self::Name { words, .. } | Self::Direct { words, .. } => Some(words),
+            Self::Fields { declarations } => Some(declarations),
+            Self::Calls => None,
+        }
+    }
+}
+
+// 只说明用户本次明确要求的模式实际用了什么，不把未用的词表写入译本或历史。
+#[derive(Clone, Copy, PartialEq)]
+pub enum ModeNote {
+    NoBook,
+    NoMatch,
+    PlainBook,
+    PlainWrite,
+}
+
+impl ModeNote {
+    pub fn label(self, zh: bool) -> &'static str {
+        match self {
+            Self::NoBook => tr(zh, "未启用作品词表", "No active glossary"),
+            Self::NoMatch => tr(zh, "未命中作品词条", "No glossary matches"),
+            Self::PlainBook => tr(zh, "普通翻译 · 此来源不使用命中的词条", "Plain translation · Matched terms not used"),
+            Self::PlainWrite => tr(zh, "普通翻译 · 此来源不调整措辞", "Plain translation · No writing guidance"),
+        }
     }
 }
 
@@ -251,6 +301,9 @@ pub struct Edition {
     pub instance: String,
     #[serde(skip)]
     pub revised_from: String,
+    // 并列来源精译时，原版本的选段和将要采用的选段分别属于两条修订链。
+    #[serde(skip)]
+    pub revised_slots: Vec<String>,
     pub owner: String,
     pub provider_name: String,
     pub origin: String,
@@ -262,6 +315,8 @@ pub struct Edition {
     pub code_enabled: bool,
     #[serde(skip)]
     pub code: Option<CodeReading>,
+    #[serde(skip)]
+    pub mode_note: Option<ModeNote>,
     pub from: String,
     pub to: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -315,15 +370,34 @@ impl Edition {
     pub fn complete(&self) -> bool {
         self.error.is_empty() && !self.units.is_empty() && !self.units.iter().any(|u| u.pending)
     }
+
+    // 局部采用和换源续译不改变首译的 owner；检索和展示应使用真正译出这些段落的来源。
+    pub fn translated_by(&self, section: Option<usize>) -> Vec<&str> {
+        let units = section.and_then(|i| self.units.get(i)).map(std::slice::from_ref).unwrap_or(&self.units);
+        let mut providers = Vec::new();
+        for u in units.iter().filter(|u| !u.fixed && !u.pending) {
+            let name = u.scope.as_deref().unwrap_or(self).provider_name.as_str();
+            if !providers.contains(&name) {
+                providers.push(name);
+            }
+        }
+        providers
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Entry {
     pub id: String,
+    // 关闭历史时生成的正文和它的后续版本共用同一份记录。以后打开历史也不能补写旧正文。
+    #[serde(skip)]
+    pub memory_only: bool,
     // 回到 /last 或 OCR 空查询时活动窗口可能已是 Wox。只保留最初的 PID，不写入历史。
     #[serde(skip)]
     pub source_pid: i64,
+    // 确认连读后，首译或续译真正完成时才允许推进原会话。
+    #[serde(skip)]
+    pub reading_session: Option<String>,
     // 多源按用户选择的下标回写，慢源返回之前不能把它的占位当成旧候选淘汰。
     #[serde(skip)]
     pub running_sources: usize,
