@@ -48,7 +48,7 @@ Typed input uses the Wox interface language and paired language for automatic di
 
 ## Plugin settings
 
-The main page shows the default provider, provider filter, target language and how to present typed text and OCR results. More settings opens one group at a time: languages, reading and history, custom services or DeepL. Changing groups never changes your provider selection or clears hidden settings. Source text is collapsed by default; turn on Expand source text to keep it visible. Avoid screen sharing while editing keys.
+The settings page lists Translation providers, Languages, Translation display, History and recent results, and Translation services. Enable Recent results to keep the last two translations in memory independently of saved history. Under Translation services → Custom models, edit a model and expand Advanced options to set temperature, reasoning effort, timeout or image input. The DeepL and custom model key fields mask their contents.
 
 - **Short results and speech:** Expand a collapsed result from Actions. Rust SDK 0.1.9 lacks the previous `DefaultHidden` field. When speech is enabled, Wox uses an available voice for the selected language. Reading and copying still work if no voice matches.
 - **Input and timeouts:** Translation starts 270 ms after you stop typing, or immediately on Enter. Screenshot handoffs skip this delay. Temporary Wox alarms (`alarm` permission) contain no source text or translations. Asynchronous requests are cancelled after 10 seconds of inactivity by default. Response headers or nonempty data restart the timer. Custom models can override the interval. Wox still limits each request to 300 seconds in total. The initial Caiyun sign-in is asynchronous and times out after 3 seconds.

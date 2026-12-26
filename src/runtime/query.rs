@@ -227,6 +227,10 @@ impl App {
         }
         if !input.page.is_empty() {
             let mut rows = self.pages(c, &input)?;
+            if matches!(input.page.as_str(), "home" | "history") && !self.settings.settings_warning.is_empty() {
+                rows.push(Row::new(tr(zh, "请检查翻译设置", "Check translation settings"),
+                    &self.settings.settings_warning).body(&self.settings.settings_warning).score(76));
+            }
             if matches!(input.page.as_str(), "access" | "home") {
                 if let Some(issue) = &self.settings.model_issue {
                     rows.push(Row::new(tr(zh, "自配模型不可用", "Custom models unavailable"), issue)

@@ -9,27 +9,9 @@ const DEFAULT_SOURCE: &str = "lux3_default_provider";
 const DEFAULT_PROVIDER_ID: &str = "microsoft";
 const SELECTED: &str = "lux3_visible_providers";
 const MODELS: &str = "lux3_llm_provider_table";
-const SECTION: &str = "lux3_settings_section";
 const TIMEOUT: &str = "lux3_request_timeout_ms";
 const HISTORY_LIMIT: &str = "lux3_history_limit";
 const DEFAULT_TIMEOUT_MS: i32 = 10_000;
-const KEYS: &[&str] = &[
-    DEFAULT_SOURCE,
-    SELECTED,
-    MODELS,
-    SECTION,
-    "lux3_default_source_language",
-    "lux3_default_target_language",
-    "lux3_pair_language",
-    "lux3_deepl_api_key",
-    TIMEOUT,
-    HISTORY_LIMIT,
-    "lux3_show_preview_details",
-    "lux3_enable_speech_playback",
-    "lux3_quick_display",
-    "lux3_ocr_display",
-    "lux3_remember_recent",
-];
 const BUILTINS: &[&str] = &[DEFAULT_PROVIDER_ID, "index9", "index35", "youdao", "caiyun", "deepl"];
 const CUSTOM: &[&str] = &["openai", "claude", "deepseek", "llm_custom"];
 
@@ -60,7 +42,7 @@ fn language(s: &str) -> &str {
     }
 }
 
-// Wox 切组时也会校验动态控件的空串。留空表示使用默认值，只有非空非法输入才需要提示。
+// 这两个文本框允许留空。Wox 的插件数字校验器会拒绝空串，不能因此阻止保存其他设置。
 fn timeout_ms(raw: &str) -> Option<i32> {
     match raw.trim() {
         "" => Some(DEFAULT_TIMEOUT_MS),
@@ -235,30 +217,23 @@ impl Catalog {
         self.snapshot = None;
     }
 
-    pub fn load(&mut self, ctx: &Context) -> Result<Settings, String> {
-        if let Some(settings) = &self.snapshot {
-            return Ok(settings.clone());
-        }
+    fn read_providers(ctx: &Context) -> Result<Settings, String> {
         let probe = WoxApi.get_translation(ctx, "language_probe").trim().to_lowercase();
         let lang = language(probe.split(['-', '_']).next().unwrap_or_default());
         let zh = lang == "zh";
-        let mut values = HashMap::new();
-        for &key in KEYS {
-            values.insert(key, read_setting(ctx, key)?.trim().to_owned());
-        }
         // 配置损坏时仍可看本机历史、撤回授权和使用明确指定的有效来源。不能猜测收件方。
-        let (visible, filter_issue) = match selected_ids(&values[SELECTED]) {
+        let (visible, filter_issue) = match selected_ids(&read_setting(ctx, SELECTED)?) {
             Ok(ids) => (ids, None),
             Err(_) => (Vec::new(), Some(filter_problem(zh))),
         };
-        let deepl_key = values["lux3_deepl_api_key"].clone();
+        let deepl_key = read_setting(ctx, "lux3_deepl_api_key")?.trim().to_owned();
         let mut sources = Vec::new();
         for &id in BUILTINS {
             if id != "deepl" || !deepl_key.is_empty() {
                 sources.push(source(id, id, zh, &Value::Null));
             }
         }
-        let model_issue = match model_rows(ctx, &values[MODELS], zh) {
+        let model_issue = match model_rows(ctx, read_setting(ctx, MODELS)?.trim(), zh) {
             Ok(models) => {
                 sources.extend(models);
                 distinguish_models(&mut sources);
@@ -267,37 +242,58 @@ impl Catalog {
             Err(reason) => Some(format!("{} · {reason}", tr(zh, "自配模型表不可用，请在设置中修复",
                 "Custom model table unavailable. Repair it in settings"))),
         };
-        let settings = Settings {
+        Ok(Settings {
             zh,
             language: if lang == "auto" { "en" } else { lang }.to_owned(),
-            default_id: if values[DEFAULT_SOURCE].is_empty() {
-                DEFAULT_PROVIDER_ID.into()
-            } else {
-                values[DEFAULT_SOURCE].clone()
-            },
+            default_id: read_setting(ctx, DEFAULT_SOURCE)?.trim().to_owned(),
             visible,
             sources,
             filter_issue,
             model_issue,
             deepl_key,
-            from: language(&values["lux3_default_source_language"]).to_owned(),
-            to: language(&values["lux3_default_target_language"]).to_owned(),
-            pair: language(&values["lux3_pair_language"]).to_owned(),
-            timeout_ms: timeout_ms(&values[TIMEOUT]).unwrap_or(DEFAULT_TIMEOUT_MS),
-            history_limit: history_limit(&values[HISTORY_LIMIT]).unwrap_or(0),
-            details: values["lux3_show_preview_details"] == "true",
-            speech: values["lux3_enable_speech_playback"] == "true",
-            display: match values["lux3_quick_display"].as_str() {
+            ..Settings::default()
+        })
+    }
+
+    pub fn load(&mut self, ctx: &Context) -> Result<Settings, String> {
+        if let Some(settings) = &self.snapshot {
+            return Ok(settings.clone());
+        }
+        let mut providers = Self::read_providers(ctx)?;
+        if providers.default_id.is_empty() {
+            providers.default_id = DEFAULT_PROVIDER_ID.into();
+        }
+        let zh = providers.zh;
+        let timeout = timeout_ms(&read_setting(ctx, TIMEOUT)?);
+        let history = history_limit(&read_setting(ctx, HISTORY_LIMIT)?);
+        let mut warnings = Vec::new();
+        if timeout.is_none() {
+            warnings.push(tr(zh, "请求超时无效，已使用 10000 毫秒", "Invalid timeout; using 10000 ms"));
+        }
+        if history.is_none() {
+            warnings.push(tr(zh, "本机历史上限无效，暂不保存新记录", "Invalid history limit; new history is off"));
+        }
+        let settings = Settings {
+            from: language(read_setting(ctx, "lux3_default_source_language")?.trim()).to_owned(),
+            to: language(read_setting(ctx, "lux3_default_target_language")?.trim()).to_owned(),
+            pair: language(read_setting(ctx, "lux3_pair_language")?.trim()).to_owned(),
+            timeout_ms: timeout.unwrap_or(DEFAULT_TIMEOUT_MS),
+            history_limit: history.unwrap_or(0),
+            settings_warning: warnings.join(" · "),
+            details: read_setting(ctx, "lux3_show_preview_details")?.trim() == "true",
+            speech: read_setting(ctx, "lux3_enable_speech_playback")?.trim() == "true",
+            display: match read_setting(ctx, "lux3_quick_display")?.trim() {
                 v @ ("copy" | "bar") => v,
                 _ => "panel",
             }
             .into(),
-            ocr_display: match values["lux3_ocr_display"].as_str() {
+            ocr_display: match read_setting(ctx, "lux3_ocr_display")?.trim() {
                 v @ ("copy" | "bar" | "panel") => v,
                 _ => "auto",
             }
             .into(),
-            remember: values["lux3_remember_recent"] != "false",
+            remember: read_setting(ctx, "lux3_remember_recent")?.trim() != "false",
+            ..providers
         };
         self.snapshot = Some(settings.clone());
         Ok(settings)
@@ -396,53 +392,30 @@ impl Catalog {
     }
 
     pub fn dynamic(&mut self, ctx: &Context, key: &str) -> Result<Value, String> {
-        let mut field = if key == DEFAULT_SOURCE || key == SELECTED {
-            let settings = self.load(ctx)?;
-            provider_field(key, &settings)
-        } else {
-            // 不依赖服务表成功解析，损坏的配置也应能在对应分组中修复。
-            let section = read_setting(ctx, SECTION)?;
-            let definitions: Value =
-                serde_json::from_str(include_str!("advanced-settings.json")).map_err(|_| invalid(SECTION))?;
-            let Some(item) = definitions[section.trim()]
-                .as_array()
-                .and_then(|items| items.iter().find(|field| field["Value"]["Key"] == key))
-            else {
-                return Ok(json!({}));
-            };
-            item.clone()
-        };
-        field["DisabledInPlatforms"] = json!([]);
-        field["IsPlatformSpecific"] = json!(false);
-        let value = &mut field["Value"];
-        match key {
-            HISTORY_LIMIT if history_limit(&read_setting(ctx, key)?).is_none() => {
-                value["Label"] = json!("i18n:settings_history_limit_invalid");
-            }
-            TIMEOUT if timeout_ms(&read_setting(ctx, key)?).is_none() => {
-                value["Label"] = json!("i18n:settings_timeout_invalid");
-            }
-            _ => {}
+        if !matches!(key, DEFAULT_SOURCE | SELECTED) {
+            return Ok(json!({}));
         }
-        // 动态控件先读取清单空值。单选把空串映到默认项，不能借此写回默认设置。
-        if key != SELECTED && value["Options"].is_array() && read_setting(ctx, key)?.trim().is_empty() {
-            let default = value["DefaultValue"].clone();
-            if let Some(options) = value["Options"].as_array_mut() {
-                for option in options {
-                    if option["Value"] == default {
-                        option["Value"] = json!("");
-                    }
-                }
-            }
-        }
-        Ok(field)
+        // Wox 刷新表单与设置变更通知是异步的。下拉选项直接读已保存的来源，不能复用旧查询快照。
+        self.invalidate();
+        Ok(provider_field(key, &Self::read_providers(ctx)?))
     }
 }
 
 fn provider_field(key: &str, s: &Settings) -> Value {
     let multi = key == SELECTED;
-    let ids = if multi { s.visible.as_slice() } else { std::slice::from_ref(&s.default_id) };
-    let mut options: Vec<_> = s.sources.iter().map(|v| json!({"Value":v.id,"Label":option_title(v)})).collect();
+    // 单选未设置时让空值命中 Microsoft；多选留空仍表示使用默认来源。
+    let implicit_default = !multi && s.default_id.is_empty();
+    let ids = if multi {
+        s.visible.as_slice()
+    } else if implicit_default {
+        &[]
+    } else {
+        std::slice::from_ref(&s.default_id)
+    };
+    let mut options: Vec<_> = s.sources.iter().map(|v| {
+        let value = if implicit_default && v.id == DEFAULT_PROVIDER_ID { "" } else { &v.id };
+        json!({"Value":value,"Label":option_title(v)})
+    }).collect();
     let mut missing = false;
     for id in ids.iter().filter(|id| s.source(id).is_none()) {
         missing = true;
@@ -460,9 +433,9 @@ fn provider_field(key: &str, s: &Settings) -> Value {
             format!("Each of the {n} selected providers receives the text. Clear to use the default.")
         }
     };
-    json!({"Type":"select","Value":{
+    json!({"Type":"select","DisabledInPlatforms":[],"IsPlatformSpecific":false,"Value":{
         "Key":key, "Label":if multi { "i18n:settings_visible_providers" } else { "i18n:settings_provider" },
-        "Tooltip":tooltip, "DefaultValue":if multi { "" } else { DEFAULT_PROVIDER_ID },
+        "Tooltip":tooltip, "DefaultValue":if multi || implicit_default { "" } else { DEFAULT_PROVIDER_ID },
         "IsMulti":multi, "Options":options,
     }})
 }

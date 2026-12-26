@@ -73,6 +73,7 @@ pub struct Settings {
     pub sources: Vec<Source>,
     pub filter_issue: Option<String>,
     pub model_issue: Option<String>,
+    pub settings_warning: String,
     pub from: String,
     pub to: String,
     pub pair: String,
