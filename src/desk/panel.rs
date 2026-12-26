@@ -5,6 +5,27 @@ fn joined(parts: Vec<String>) -> String {
     parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("   ·   ")
 }
 
+// “重译前”指启动操作的那一行，并不一定是当前采用的来源。局部精译可能
+// 合并两段，也可能遇到续译重分段，按原段锚点取对照，不按数组下标猜。
+fn previous_translation<'a>(d: &'a Entry, e: &Edition, section: Option<usize>) -> Option<(Focus, &'a str, String)> {
+    if e.revised_from.is_empty() || e.revised_from == d.current().instance {
+        return None;
+    }
+    let i = d.editions.iter().position(|v| v.instance == e.revised_from)?;
+    let base = &d.editions[i];
+    let span = if let Some(index) = section {
+        if e.range != Some(index) {
+            return None;
+        }
+        Some(revisions::locate(&base.units, &e.units.get(index)?.slots)?)
+    } else {
+        None
+    };
+    let back = Focus::new(d, i, span.as_ref().map(|r| r.start));
+    let (provider, text) = change::prior_text(base, span)?;
+    Some((back, provider, text))
+}
+
 impl App {
     pub fn result_row(&self, d: &Entry, f: Focus) -> Row {
         let zh = self.settings.zh;
@@ -65,13 +86,20 @@ impl App {
             _ => text::quality_notes(&raw, &target, zh),
         };
         let identity = text::identity_notice(&raw, &target, &scope.from, &scope.to, zh);
+        let spelling = if done && e.from_ocr {
+            text::code::ocr_spelling(&raw)
+        } else {
+            None
+        };
         if e.unchanged {
             notes.insert(
                 0,
-                t("译文未变化 · 已保留当前参考", "Same translation · Reference retained here").into(),
+                t("重译结果与上版相同", "Translation unchanged from the previous version").into(),
             );
         } else if done && !identity.is_empty() {
             notes.insert(0, identity);
+        } else if done && e.from_ocr && raw.trim() == target.trim() && e.units.iter().any(|u| !u.fixed) {
+            notes.insert(0, t("译文与识别原文相同", "Translation matches the OCR text").into());
         } else if done
             && scope.references.is_empty()
             && scope.terms.is_empty()
@@ -161,6 +189,9 @@ impl App {
         });
         let mode = e.code.as_ref().filter(|_| f.section.is_none()).map(|m| m.label(zh));
         let mut meta = vec![section, info(&scope)];
+        if !candidate && done && !parallel && d.editions.len() > 1 {
+            meta.insert(0, t("当前采用", "Current version").into());
+        }
         if let Some(label) = mode {
             meta.push(label.into());
         }
@@ -207,7 +238,7 @@ impl App {
             meta.push(format!("{}{}", t("词条 ", "Terms "), scope.terms.len()));
         }
         let detail = joined(meta);
-        let subtitle = if parallel || (!done && d.editions.len() > 1) {
+        let subtitle = if (parallel && !e.unchanged) || (!done && d.editions.len() > 1) {
             match mode {
                 Some(label) => format!("{} · {label}", scope.provider_name),
                 None => scope.provider_name.clone(),
@@ -237,6 +268,7 @@ impl App {
             && !e.ambiguous
             && notes.is_empty()
             && !has_two
+            && spelling.is_none()
             && used.is_empty()
             && reading.is_none()
             && text::len16(&target) <= 36
@@ -256,11 +288,17 @@ impl App {
             return row.actions(actions);
         }
 
-        let (before, old) = if candidate && done && !parallel {
+        let compare = candidate && done && !parallel;
+        let current = d.current();
+        let (before, old) = if compare && !pipeline::waiting_on_qualifier(&current.units) {
             if f.section.is_none() {
-                pair(d.current(), None)
+                if current.complete() {
+                    pair(current, None)
+                } else {
+                    (current.source(), pipeline::interrupted_text(current, zh))
+                }
             } else if let Some(at) = placement.as_ref() {
-                let span = &d.current().units[at.start..at.start + at.ids.len()];
+                let span = &current.units[at.start..at.start + at.ids.len()];
                 let left: String = span.iter().flat_map(|u| [u.before.as_str(), u.source.as_str()]).collect();
                 let right: String = span.iter().flat_map(|u| [u.before.as_str(), u.text.as_str()]).collect();
                 (left.trim().into(), right.trim().into())
@@ -269,6 +307,30 @@ impl App {
             }
         } else {
             Default::default()
+        };
+        let active_provider = placement.as_ref()
+            .and_then(|at| current.units[at.start].scope.as_deref())
+            .unwrap_or(current);
+        let current_label = if !e.revised_from.is_empty() && e.revised_from == current.instance {
+            t("重译前 · 当前采用", "Previous · Current version")
+        } else {
+            t("当前采用", "Current version")
+        };
+        let old_label = format!("{current_label} · {}", active_provider.provider_name);
+        let previous = if compare {
+            previous_translation(d, e, f.section).map(|(back, provider, mut text)| {
+                actions.push(Action::new(t("回到重译前版本", "Return to previous translation"),
+                    move |app, _, id| app.repaint(id, &back)).named("previous"));
+                let mut label = format!("{} · {provider}", t("重译前", "Previous translation"));
+                // 两个来源可能恰好都原样返回昵称。合并重复正文，但保留各自的入口。
+                if text == old {
+                    label.push_str(t("（与当前采用的译文相同）", " (same text as current)"));
+                    text.clear();
+                }
+                view::Previous { label, text: text.into() }
+            })
+        } else {
+            None
         };
         let mut outline = Vec::new();
         if f.section.is_none() && !candidate && !waiting && !has_two && needs_navigation(e) {
@@ -291,12 +353,16 @@ impl App {
             id: row.doc.clone(),
             zh,
             detail,
+            revised_from: if before != raw && before != old { before } else { String::new() },
             old,
+            old_label,
+            previous,
+            spelling,
             notes,
             outline,
             section: f.section,
-            revised_from: if before != raw { before } else { String::new() },
-            candidates: candidate && done && !parallel,
+            candidates: compare,
+            versions: done && has("versions") && (!parallel || e.unchanged),
             return_full: has("full"),
             without: has("without"),
             refine: has("refine"),

@@ -209,10 +209,17 @@ impl App {
     pub fn repaint(&mut self, id: &str, f: &Focus) -> Outcome {
         let (d, _) = self.focused(f)?;
         let mut row = self.result_row(d, f.clone().compact(false)).id(id);
-        if let (Some(Row { surface: Surface::Panel(_, old), .. }), Surface::Panel(_, next)) =
-            (self.rows.get(id), &mut row.surface)
+        if let (Some(Row { doc, focus: Some(before), surface: Surface::Panel(p, old), .. }),
+            Surface::Panel(q, next)) = (self.rows.get_mut(id), &mut row.surface)
         {
-            *next = old.clone();
+            // 只刷新采用状态时沿用原文档，保住编辑草稿、划词请求和滚动位置。
+            if before.identity == f.identity && before.section == f.section && p.candidates == q.candidates
+                && p.raw == q.raw && p.text == q.text && p.retry == q.retry
+            {
+                row.doc.clone_from(doc);
+                q.id.clone_from(&p.id);
+            }
+            std::mem::swap(next, old);
         }
         self.replace(row);
         Ok(())
@@ -233,10 +240,26 @@ impl App {
         section: Option<usize>,
     ) -> Outcome {
         let reflow = old.units.len() != d.current().units.len();
+        let old_index = d.editions.iter().position(|v| v.instance == old.instance);
         let mut updates = Vec::new();
         for (rid, row) in &self.rows {
             let Some(f) = &row.focus else { continue };
-            if rid == id || f.entry != d.id || f.identity.as_ref() != old.instance || f.parallel {
+            if rid == id || f.entry != d.id {
+                continue;
+            }
+            // 整篇切换要保留列表里其余版本，且更新它们的采用按钮与对照。
+            // 撤回时目标版本可能已在另一行，把刚撤下的版本换到那一行，避免两行都变成同一译文。
+            if let Some(i) = f.index(d) {
+                if f.identity.as_ref() != old.instance || (f.section.is_none() && section.is_none()) {
+                    let next = if i == d.active && section.is_none() && f.section.is_none() {
+                        Focus::new(d, old_index.unwrap_or(i), None)
+                    } else {
+                        f.clone().parallel(false)
+                    };
+                    updates.push((rid.clone(), next));
+                    continue;
+                }
+            } else {
                 continue;
             }
             // 续译可能把一个待译块重新切成多句。保留能定位的原段，失去锚点时转到
@@ -248,10 +271,10 @@ impl App {
             } else {
                 f.section
             };
-            updates.push((rid.clone(), section));
+            updates.push((rid.clone(), Focus::new(d, d.active, section)));
         }
-        for (rid, at) in updates {
-            self.show_active(&rid, &d.id, at)?;
+        for (rid, focus) in updates {
+            self.repaint(&rid, &focus)?;
         }
         self.show_active(id, &d.id, section)
     }

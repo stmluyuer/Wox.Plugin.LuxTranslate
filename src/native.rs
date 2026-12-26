@@ -18,8 +18,12 @@ pub struct Panel {
     pub copy_text: String,
     pub detail: String,
     pub old: String,
+    pub old_label: String,
+    pub previous: Option<Previous>,
+    pub spelling: Option<crate::text::code::OcrSpelling>,
     pub revised_from: String,
     pub candidates: bool,
+    pub versions: bool,
     pub section: Option<usize>,
     pub outline: Vec<(usize, String)>,
     pub return_full: bool,
@@ -60,6 +64,7 @@ pub enum Effect {
 enum Editor {
     Source,
     Context,
+    Spelling,
 }
 
 #[derive(Clone, Default)]
@@ -70,11 +75,12 @@ pub struct State {
     show_all: bool,
     navigator: bool,
     outline_page: usize,
-    pages: [usize; 6],
+    pages: [usize; 7],
     offset: f64,
     sheet: u64,
     positions: HashMap<Option<usize>, f64>,
     editing: Option<Editor>,
+    keep_spelling: bool,
     draft: String,
     selection: Selection,
 }
@@ -88,6 +94,7 @@ enum Pane {
     Original,
     Basis,
     Fragment,
+    Previous,
 }
 
 impl Pane {
@@ -99,6 +106,7 @@ impl Pane {
             Self::Original => ("prevOriginal", "nextOriginal"),
             Self::Basis => ("prevBasis", "nextBasis"),
             Self::Fragment => ("prevFragment", "nextFragment"),
+            Self::Previous => ("prevVersion", "nextVersion"),
         }
     }
 
@@ -111,6 +119,7 @@ impl Pane {
             Self::Original => &p.revised_from,
             Self::Basis => &p.extras,
             Self::Fragment => &p.interrupted,
+            Self::Previous => p.previous.as_ref().map_or("", |v| &v.text),
         }
     }
 }
@@ -188,6 +197,14 @@ impl State {
         !p.candidates && !p.retry && !p.withheld && self.editing.is_none()
     }
 
+    fn edit(&mut self, mode: Editor, draft: String) {
+        self.selection.clear();
+        self.navigator = false;
+        self.top();
+        self.editing = Some(mode);
+        self.draft = draft;
+    }
+
     fn decisions(&self, p: &Panel) -> Vec<Value> {
         let mut items = vec![];
         let zh = p.zh;
@@ -211,7 +228,7 @@ impl State {
                 items.push(button("adopt", name, "primary"));
             }
             if p.back {
-                items.push(button("back", tr(zh, "保留原译", "Keep current"), "text"));
+                items.push(button("back", tr(zh, "回到当前采用", "Back to current"), "text"));
             }
         } else if !p.withheld {
             if !p.continued.is_empty() {
@@ -241,7 +258,7 @@ impl State {
     fn editor(&self, p: &Panel, mode: Editor) -> Value {
         let zh = p.zh;
         let (key, caption, target, placeholder, submit) = match mode {
-            Editor::Source => (
+            Editor::Source | Editor::Spelling => (
                 "edit-source",
                 tr(zh, "纠正原文 · ", "Edit source · "),
                 &p.edit_target,
@@ -293,6 +310,9 @@ impl State {
         let mut nav = vec![];
         if p.return_full {
             nav.push(button("full", tr(zh, "回到全文", "Whole text"), "text"));
+        }
+        if p.versions {
+            nav.push(button("versions", tr(zh, "对照版本", "Compare versions"), "text"));
         }
         if !p.outline.is_empty() {
             let name = if self.navigator {
@@ -348,6 +368,7 @@ impl State {
             Pane::Source if pages.len() == 1 => self.selection.paragraph(p, true),
             Pane::Source => txt("source", value, 14, soft(), true),
             Pane::Old => txt("old", value, 15, ink(), true),
+            Pane::Previous => txt("previous", value, 15, ink(), true),
             Pane::Original => txt("before-source", value, 14, soft(), true),
             Pane::Basis => txt("context", value, 14, ink(), true),
             Pane::Fragment => txt("incomplete", value, 14, ink(), true),
@@ -429,15 +450,38 @@ impl State {
             }
             self.pane(p, Pane::Target, &mut items);
         }
+        if let Some(previous) = &p.previous {
+            let mut block = vec![label("previous-label", &previous.label, accent())];
+            self.pane(p, Pane::Previous, &mut block);
+            block.push(button("previous", tr(zh, "回到重译前", "Return to previous"), "text"));
+            items.push(group("prior", block));
+        }
         if !p.old.is_empty() {
-            let mut old = vec![label("caption", tr(zh, "当前采用", "Current version"), accent())];
+            let mut old = vec![label("caption", &p.old_label, accent())];
             self.pane(p, Pane::Old, &mut old);
+            if !p.revised_from.is_empty() {
+                old.push(label("before-label", tr(zh, "修改前的原文", "Previous source"), soft()));
+            }
             self.pane(p, Pane::Original, &mut old);
             items.push(group("before", old));
         }
         let notes = p.notes.iter().filter(|s| !s.is_empty()).map(String::as_str).collect::<Vec<_>>();
         if !notes.is_empty() {
             items.push(label("notes", &notes.join(" · "), warning()));
+        }
+        if let Some(spelling) = p.spelling.as_ref().filter(|_| !self.keep_spelling) {
+            if self.editing.is_none() || self.editing == Some(Editor::Spelling) {
+                let hint = tr(zh, "OCR 核对：数字 1 还是小写 l？", "OCR: 1 or lowercase L?");
+                let mut parts = vec![label("spelling-hint", &format!("{hint}  {}", spelling.examples), warning())];
+                if self.editing.is_none() {
+                    let review = format!("{} ({})", tr(zh, "预览更正", "Review suggestions"), spelling.count());
+                    parts.push(button("spelling", &review, "text"));
+                    parts.push(button("keepSpelling", tr(zh, "保留原样", "Keep as read"), "text"));
+                } else {
+                    parts.push(label("spelling-review", tr(zh, "仅改了草稿，请核对后再重译。", "Draft only. Check the spelling before sending."), soft()));
+                }
+                items.push(row("spelling-check", parts));
+            }
         }
         if self.editing.is_none() {
             if !p.retry {
@@ -493,7 +537,7 @@ impl State {
             }
             return Effect::None;
         }
-        for pane in [Pane::Target, Pane::Source, Pane::Old, Pane::Original, Pane::Basis, Pane::Fragment] {
+        for pane in [Pane::Target, Pane::Source, Pane::Old, Pane::Original, Pane::Basis, Pane::Fragment, Pane::Previous] {
             let (prev, next) = pane.commands();
             if handler != prev && handler != next {
                 continue;
@@ -529,7 +573,7 @@ impl State {
                     if key == format!("send-{}", self.sheet) || key == format!("field-{}", self.sheet) =>
                 {
                     match value["body"].as_str() {
-                        Some(body) => Effect::Edit(body.to_owned(), editor == Editor::Source),
+                        Some(body) => Effect::Edit(body.to_owned(), editor != Editor::Context),
                         None => Effect::None,
                     }
                 }
@@ -547,14 +591,15 @@ impl State {
                     self.selection.clear();
                 }
             }
-            "correct" | "context" if self.can_review(p) => {
-                self.selection.clear();
-                self.navigator = false;
-                self.top();
-                let correct = handler == "correct";
-                self.editing = Some(if correct { Editor::Source } else { Editor::Context });
-                self.draft = if correct { p.raw.clone() } else { p.context.clone() };
+            // 昵称中可能有意用数字。只收起当前面板的提示，不把选择记成全局替换规则。
+            "keepSpelling" if p.spelling.is_some() => self.keep_spelling = true,
+            // 对照其他来源时也能从当前所见的原文校对；提交生成候选，不会直接采用。
+            "spelling" if !self.keep_spelling => {
+                let Some(spelling) = &p.spelling else { return Effect::None };
+                self.edit(Editor::Spelling, spelling.draft(&p.raw));
             }
+            "correct" if self.can_review(p) => self.edit(Editor::Source, p.raw.clone()),
+            "context" if self.can_review(p) => self.edit(Editor::Context, p.context.clone()),
             "outline" if !p.outline.is_empty() => self.navigator = !self.navigator,
             "up" if self.navigator => self.outline_page = self.outline_page.saturating_sub(1),
             "down" if self.navigator => {
@@ -599,6 +644,8 @@ impl State {
                     "refine" => p.refine && self.can_review(p),
                     "adopt" => p.candidates && p.adopt && !p.retry,
                     "back" => p.back,
+                    "previous" => p.previous.is_some(),
+                    "versions" => p.versions,
                     "undo" => p.undo && self.can_review(p),
                     "retry" => p.retry,
                     "full" => p.return_full,

@@ -147,6 +147,7 @@ fn splice(active: &Edition, range: Range<usize>, replacements: &[Unit], title: &
     result.previous_target.clear();
     result.ambiguous = false;
     result.unchanged = false;
+    result.revised_from.clear();
     result
 }
 

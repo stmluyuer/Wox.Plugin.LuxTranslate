@@ -249,6 +249,8 @@ pub struct Edition {
     // 同一版本续译时可能重分句。身份只在本次实例中使用，不改变历史格式。
     #[serde(skip)]
     pub instance: String,
+    #[serde(skip)]
+    pub revised_from: String,
     pub owner: String,
     pub provider_name: String,
     pub origin: String,

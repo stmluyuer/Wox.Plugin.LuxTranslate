@@ -181,7 +181,14 @@ fn controls(actions: &[String], progress: bool) -> Value {
     row("tools", buttons)
 }
 
-pub fn loading(_id: &str, status: &str, source: &str, partial: &str, actions: &[String]) -> Value {
+#[derive(Clone)]
+pub struct Previous {
+    pub label: String,
+    pub text: std::rc::Rc<str>,
+}
+
+pub fn loading(zh: bool, status: &str, source: &str, partial: &str, previous: Option<&Previous>, actions: &[String]) -> Value {
+    use crate::domain::tr;
     let mut children = vec![row(
         "head",
         vec![
@@ -189,13 +196,26 @@ pub fn loading(_id: &str, status: &str, source: &str, partial: &str, actions: &[
             label("status", status, accent()),
         ],
     )];
+    if let Some(old) = previous {
+        let mut before = vec![
+            label("previous-label", &old.label, accent()),
+            txt("previous", excerpt(&old.text), 15, ink(), true),
+        ];
+        if !actions.is_empty() {
+            before.push(controls(actions, true));
+        }
+        children.push(group("before", before));
+    }
     if !partial.is_empty() {
+        if previous.is_some() {
+            children.push(label("candidate", tr(zh, "新译 · 尚未完成", "New translation · In progress"), soft()));
+        }
         let value = excerpt(partial);
         children.push(txt("draft", value, reading_size(value), ink(), true));
-    } else if !source.is_empty() {
+    } else if !source.is_empty() && previous.is_none() {
         children.push(txt("source", &brief(source, 140), 14, soft(), true));
     }
-    if !actions.is_empty() {
+    if previous.is_none() && !actions.is_empty() {
         children.push(controls(actions, true));
     }
     paper("progress", children, None)

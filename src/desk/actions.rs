@@ -616,7 +616,7 @@ impl App {
             out.push(edit_action(t("重新翻译", "Translate again"), f, Edit::default()));
         }
         if d.editions.len() > 1 {
-            out.push(route(t("对照此任务的版本", "Compare versions"), "entry"));
+            out.push(route(t("对照此任务的版本", "Compare versions"), "entry").named("versions"));
         }
         if section.is_some() {
             let entry = d.id.clone();

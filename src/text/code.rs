@@ -34,6 +34,76 @@ fn uncertain(name: &str) -> bool {
     re!(r"^[0-9]|[0-9][a-z]").is_match(name)
 }
 
+/// 只用于 OCR 核对。数字夹在英文拼写中也可能是有意的昵称，不能直接替换送译材料。
+#[derive(Clone)]
+pub(crate) struct OcrSpelling {
+    pub examples: String,
+    positions: Vec<usize>,
+}
+
+impl OcrSpelling {
+    pub fn count(&self) -> usize {
+        self.positions.len()
+    }
+
+    pub fn draft(&self, source: &str) -> String {
+        let mut draft = source.to_owned();
+        for &at in &self.positions {
+            draft.replace_range(at..at + 1, "l");
+        }
+        draft
+    }
+}
+
+pub(crate) fn ocr_spelling(source: &str) -> Option<OcrSpelling> {
+    if !source.contains('1') {
+        return None;
+    }
+    let mut examples = Vec::new();
+    let mut positions = Vec::new();
+    // C# 的单类型参数也会被当成标签。只放行类型名后的 <Type>，不把
+    // 紧挨正文的 HTML 标签（特别是属性中的链接、账号）放进更正稿。
+    let mut protected = super::tokens::spans(source, false).filter(|r| {
+        let part = &source[r.clone()];
+        if !part.contains('1') || !re!(r"^<[A-Z][A-Za-z0-9_]*>$").is_match(part) {
+            return true;
+        }
+        let before = source[..r.start].trim_end_matches([' ', '\t']);
+        let ty = before.rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or("");
+        !ty.starts_with(|c: char| c.is_ascii_uppercase())
+    }).peekable();
+    for token in re!(r"[A-Za-z0-9]+").find_iter(source) {
+        let word = token.as_str();
+        let Some((left, right)) = word.split_once('1') else { continue };
+        // 数字后还要有小写字母；尽量排除版本号、编号和十六进制串。
+        if word.len() < 4 || left.is_empty() || !right.starts_with(|c: char| c.is_ascii_lowercase())
+            || !left.bytes().chain(right.bytes()).all(|c| c.is_ascii_alphabetic())
+            || (left.len() == 1 && (right.len() < 3 || left.eq_ignore_ascii_case("v")))
+            || (left.len() > 1 && left.bytes().all(|c| c.is_ascii_uppercase()))
+            || left.eq_ignore_ascii_case("sha")
+            || right.eq_ignore_ascii_case("st")
+            || (word.len() >= 8 && word.bytes().all(|c| c.is_ascii_hexdigit()))
+        {
+            continue;
+        }
+        while protected.peek().is_some_and(|r| r.end <= token.start()) {
+            protected.next();
+        }
+        if protected.peek().is_some_and(|r| r.start < token.end()) {
+            continue;
+        }
+        positions.push(token.start() + left.len());
+        if examples.len() < 2 {
+            let around = &word[left.len().saturating_sub(18)..word.len().min(left.len() + 19)];
+            let sample = format!("{around} → {}", around.replace('1', "l"));
+            if !examples.contains(&sample) {
+                examples.push(sample);
+            }
+        }
+    }
+    (!positions.is_empty()).then(|| OcrSpelling { examples: examples.join(" · "), positions })
+}
+
 fn split_name(name: &str) -> Option<String> {
     if !re!(r"^_?[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*$").is_match(name) {
         return None;

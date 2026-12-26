@@ -91,7 +91,7 @@ pub fn value<'a>(values: &'a Values, key: &str) -> &'a str {
 pub enum Surface {
     Empty,
     Card(String),
-    Loading { source: String, partial: String },
+    Loading { source: String, partial: String, previous: Option<view::Previous> },
     Panel(Box<native::Panel>, Box<native::State>),
     Image(String),
 }
@@ -99,7 +99,7 @@ pub enum Surface {
 pub struct Row {
     pub id: String,
     pub doc: String,
-    pub(crate) bound: bool,
+    binding: Option<String>,
     pub title: String,
     pub sub: String,
     pub score: i64,
@@ -114,7 +114,7 @@ impl Row {
         Self {
             id: format!("lux-{}", uid()),
             doc: uid(),
-            bound: false,
+            binding: None,
             title: title.into(),
             sub: sub.into(),
             score: 100,
@@ -133,7 +133,17 @@ impl Row {
         self
     }
     pub fn loading(mut self, source: &str, partial: &str) -> Self {
-        self.surface = Surface::Loading { source: source.into(), partial: partial.into() };
+        self.surface = Surface::Loading { source: source.into(), partial: partial.into(), previous: None };
+        self
+    }
+    pub fn revising(mut self, zh: bool, previous: view::Previous, partial: &str) -> Self {
+        // 不使用普通的复制动作：它会收起 Wox，连带取消仍在执行的重译。
+        let text = previous.text.clone();
+        self.actions.push(Action::new(tr(zh, "复制重译前译文", "Copy previous translation"), move |_, c, _| {
+            host::copy(c, &text);
+            Ok(())
+        }));
+        self.surface = Surface::Loading { source: String::new(), partial: partial.into(), previous: Some(previous) };
         self
     }
     pub fn score(mut self, n: i64) -> Self {
@@ -159,8 +169,8 @@ impl Row {
         let tree = match &mut self.surface {
             Surface::Empty => return WoxPreview::default(),
             Surface::Image(path) => return WoxPreview::image_raw(format!("absolute:{path}")),
-            Surface::Loading { source, partial } => {
-                view::loading(&self.doc, &self.sub, source, partial, &labels)
+            Surface::Loading { source, partial, previous } => {
+                view::loading(zh, &self.sub, source, partial, previous.as_ref(), &labels)
             }
             Surface::Card(text) => view::card(&self.doc, zh, &self.title, &self.sub, text, &labels),
             Surface::Panel(model, state) => state.render(model),
@@ -174,20 +184,22 @@ impl Row {
         })
     }
     fn bind(&mut self, ctx: &Context, zh: bool) -> QueryResult {
-        self.bound = true;
+        // 同一预览可以在慢源返回后更新菜单。旧菜单的下标不能指向新动作。
+        let binding = uid();
+        self.binding = Some(binding.clone());
         let actions = self
             .actions
             .iter()
             .enumerate()
             .map(|(index, a)| {
                 let id = self.id.clone();
-                let doc = self.doc.clone();
+                let key = binding.clone();
                 let act = if a.fields.is_empty() {
-                    WoxApi.action(ctx, &a.label, move |c, _, _| dispatch(c, &id, &doc, index, &Values::new()))
+                    WoxApi.action(ctx, &a.label, move |c, _, _| dispatch(c, &id, &key, index, &Values::new()))
                 } else {
                     WoxApi
                         .form_action(ctx, &a.label, move |c, _, form| {
-                            dispatch(c, &id, &doc, index, &form.values)
+                            dispatch(c, &id, &key, index, &form.values)
                         })
                         .with_form(a.fields.clone())
                 };
@@ -204,9 +216,10 @@ impl Row {
     }
 }
 
-fn dispatch(c: &Context, id: &str, doc: &str, index: usize, values: &Values) {
+fn dispatch(c: &Context, id: &str, key: &str, index: usize, values: &Values) {
     with_app(|app| {
-        let action = app.rows.get(id).filter(|r| r.doc == doc).and_then(|r| r.actions.get(index)).cloned();
+        let action = app.rows.get(id).filter(|r| r.binding.as_deref() == Some(key))
+            .and_then(|r| r.actions.get(index)).cloned();
         if let Some(action) = action {
             if let Err(message) = (action.run)(app, c, id, values) {
                 host::notice(c, message);
@@ -246,7 +259,7 @@ impl App {
             return false;
         };
         // 首帧返回前宿主还没有该行，同步完成或失败的结果直接替换本地占位。
-        if !current.bound {
+        if current.binding.is_none() {
             row.score = current.score;
             *current = row;
             return true;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{engine, runtime::Destination};
+use crate::{engine, runtime::Destination, view::Previous};
 
 #[derive(Clone, Default)]
 pub struct Edit {
@@ -33,9 +33,59 @@ pub struct Change {
     session: Option<String>,
 }
 
+// 进度页和完成页都按当时的来源和选段对照，不能拿全文或首选来源代替。
+pub(super) fn prior_text(base: &Edition, span: Option<std::ops::Range<usize>>) -> Option<(&str, String)> {
+    let Some(span) = span else {
+        return base.complete().then(|| (base.provider_name.as_str(), base.target()));
+    };
+    let units = base.units.get(span)?;
+    let first = units.first()?;
+    if units.iter().any(|u| u.pending) || pipeline::waiting_on_qualifier(&base.units) {
+        return None;
+    }
+    let provider = &first.scope.as_deref().unwrap_or(base).provider_name;
+    let mut text = first.text.clone();
+    for unit in &units[1..] {
+        text.push_str(&unit.before);
+        text.push_str(&unit.text);
+    }
+    Some((provider, text))
+}
+
 impl Change {
     pub(crate) fn resumes(&self, entry: &str) -> bool {
         self.edit.retry && self.focus.entry == entry
+    }
+
+    // 这里比较的是用户启动重译的那一行，不一定是多源结果的首行或已采用版本。
+    fn previous(&self, base: &Edition, zh: bool) -> Option<Previous> {
+        if self.edit.retry {
+            return None;
+        }
+        let span = if let Some(rev) = &self.section_rev {
+            let i = base.units.iter().position(|u| &u.rev == rev)?;
+            Some(i..i + if self.edit.merge_next { 2 } else { 1 })
+        } else {
+            None
+        };
+        let (provider, text) = prior_text(base, span)?;
+        let label = format!("{} · {provider}", tr(zh, "重译前", "Previous translation"));
+        Some(Previous { label, text: text.into() })
+    }
+
+    fn progress(&self, zh: bool, id: &str, base: &Edition, draft: &Edition, partial: &str) -> Row {
+        let title = if self.edit.retry {
+            tr(zh, "正在续译", "Resuming translation")
+        } else if !partial.is_empty() {
+            tr(zh, "正在继续候选", "Resuming candidate")
+        } else {
+            tr(zh, "正在重译", "Revising")
+        };
+        let row = Row::new(title, format!("{title} · {}", draft.title)).id(id);
+        match self.previous(base, zh) {
+            Some(previous) => row.revising(zh, previous, partial),
+            None => row.loading(&self.raw, partial),
+        }
     }
 }
 
@@ -318,12 +368,11 @@ impl App {
             basis_changed: basis.changed || basis.unavailable,
             session: self.book.reading.as_ref().map(|r| r.session.clone()),
         };
+        let row = job.progress(zh, id, base, &proposal, "");
         if confirmed.is_some() {
             // 先核对版本、接收方和拆词，再授予文字与联网权限。
             self.permit(c, std::slice::from_ref(&p))?;
         }
-        let status = tr(zh, "正在重译 · 保留原版本", "Revising · Original kept");
-        let row = Row::new(status, format!("{status} · {}", proposal.title)).loading(&job.raw, "").id(id);
         if self.replace(row) {
             // 用户已经确认换源。即便这一组返回前切走，也不能再把待译段交回先前的服务。
             if job.edit.retry && job.edit.provider.is_some() {
@@ -427,6 +476,13 @@ impl App {
         if let Some(u) = draft.units.iter().find(|u| u.pending) {
             parts.push(format!("{}{}", tr(zh, "待续：", "Next: "), crate::view::brief(&u.source, 80)));
         }
+        if let Ok(f) = self.change_focus(&item.job) {
+            if let Ok((_, base)) = self.focused(&f) {
+                if let Some(old) = item.job.previous(base, zh) {
+                    parts.push(format!("{}\n{}", old.label, old.text));
+                }
+            }
+        }
         parts.push(item.job.raw.clone());
         let back = item.clone();
         let key = item.job.key.clone();
@@ -465,7 +521,7 @@ impl App {
             tr(zh, "候选来源已改变，未发送。", "Candidate provider changed. Nothing sent.").to_owned()
         })?;
         let focus = self.change_focus(&item.job)?;
-        let (d, _) = self.focused(&focus)?;
+        let (d, base) = self.focused(&focus)?;
         engine::validate(p, &latest)?;
         if !self.book.ok(p) || !host::connected(c, std::slice::from_ref(p)) {
             return Err(tr(
@@ -487,14 +543,13 @@ impl App {
         } else {
             pipeline::interrupted_text(draft, zh)
         };
-        let row =
-            Row::new(tr(zh, "正在继续候选 · 保留原版本", "Resuming candidate · Original kept"), &draft.title)
-                .loading(&item.job.raw, &partial)
-                .id(id);
+        let mut job = item.job.clone();
+        job.focus = focus.clone();
+        let row = job.progress(zh, id, base, draft, &partial);
         if self.replace(row) {
             // 发起请求并不代表本组已成功。切换查询可能直接取消回调，
             // 在下一次落组或最终完成之前始终保留上一份可继续的快照。
-            self.start_passage(c, id, p, proposal, Destination::Revision(Box::new(item.job.clone())), false);
+            self.start_passage(c, id, p, proposal, Destination::Revision(Box::new(job)), false);
         }
         Ok(())
     }
@@ -589,12 +644,19 @@ impl App {
             && proposal.from == base.from
             && proposal.to == base.to
         {
+            // 同文只更新展示依据，不把并列的第二个来源变成新候选。下一次重译
+            // 仍从原来的版本出发，不能沿用临时草稿的空身份。
             proposal.unchanged = true;
+            proposal.instance.clone_from(&d.editions[version].instance);
+            proposal.revised_from.clone_from(&d.editions[version].revised_from);
             let mut f = focus;
             f.overlay = Some(Rc::new(proposal));
             f.compact = false;
             return self.repaint(id, &f);
         }
+        // 记住重译前版本的身份，而非可因候选淘汰而变化的下标。历史仍按原格式保存。
+        proposal.unchanged = false;
+        proposal.revised_from.clone_from(&d.editions[version].instance);
         let index = revisions::add_version(&mut d, proposal, Some(version));
         if session.is_some() && self.book.reading.as_ref().map(|r| &r.session) == session.as_ref() {
             if let Some((_, pid)) = edit.resume.filter(|_| same) {
