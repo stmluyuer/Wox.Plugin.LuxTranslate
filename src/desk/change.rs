@@ -168,7 +168,8 @@ impl App {
             let (_, e) = self.focused(f)?;
             let scope = revisions::scope_of(e, f.section);
             Edit {
-                provider: Some(self.note_provider(&scope)),
+                provider: Some(self.settings.preferred_model(Some(&scope))
+                    .ok_or_else(|| self.expired())?.id.clone()),
                 references: Some(refs(&value)),
                 ..Edit::default()
             }
@@ -299,7 +300,7 @@ impl App {
         let units = if edit.retry {
             base.units.clone()
         } else {
-            pipeline::prepare(if f.section.is_some() { raw.trim() } else { &raw }, mark, p.index())
+            pipeline::prepare(if f.section.is_some() { raw.trim() } else { &raw }, mark, p.model())
         };
         let terms = if p.model() { text::unit_terms(&units, &terms) } else { Vec::new() };
         if edit.use_book && terms.is_empty() {

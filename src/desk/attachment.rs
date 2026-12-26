@@ -170,11 +170,7 @@ impl App {
         let section = ticket.section.and_then(|i| edition.units.get(i));
         let raw = section.map_or_else(|| edition.source(), |u| u.source.clone());
         let scope = section.and_then(|u| u.scope.as_deref()).unwrap_or(edition);
-        let model = self
-            .settings
-            .source(&scope.owner)
-            .filter(|p| p.model() && p.origin == scope.origin)
-            .or_else(|| self.settings.source("index9"));
+        let model = self.settings.preferred_model(Some(scope));
         let Some(model) = model else {
             return vec![Row::new(
                 t("没有可用的模型", "No model available"),
@@ -182,7 +178,7 @@ impl App {
             )
             .actions(vec![Action::go(t("来源与发送范围", "Providers and sharing"), "/access")])];
         };
-        let models = self.settings.sources.iter().filter(|p| p.model());
+        let models = self.settings.sources.iter().filter(|p| p.model() && crate::engine::validate(p, &self.settings).is_ok());
         let choices: Vec<_> = models.clone().map(|p| (p.id.clone(), p.site.clone())).collect();
         let pending = Rc::new(Confirmation {
             token: ticket.token.clone(),
@@ -196,17 +192,7 @@ impl App {
             actions.push(Action::new(
                 t("以此为参考重译", "Revise with this reference"),
                 move |app, c, id| item.submit(app, c, id, &provider, &item.text),
-            ));
-            if model.id != "index35" {
-                let item = pending.clone();
-                actions.push(
-                    Action::new(
-                        t("仅发原文及参考给哔哩哔哩 35B 精译", "Refine with reference via Bilibili 35B"),
-                        move |app, c, id| item.submit(app, c, id, "index35", &item.text),
-                    )
-                    .key("ctrl+j"),
-                );
-            }
+            ).key("ctrl+j"));
         }
         let fields = vec![
             field("reference", t("只作参考，不翻进正文", "Reference only"), text, 4),

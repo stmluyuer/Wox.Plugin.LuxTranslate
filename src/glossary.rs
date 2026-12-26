@@ -111,8 +111,8 @@ fn refresh(c: &Context) {
 fn sharing(zh: bool) -> &'static str {
     tr(
         zh,
-        "只向支持词表的模型发送命中的词条和条件。微软只翻正文，用 /9 /book 可指定 9B 带词表翻译。",
-        "Only matching terms and conditions go to supported models. Microsoft translates text only. Use /9 /book for 9B with the glossary.",
+        "仅模型接收命中的词条和条件。用 Ctrl+F 选择已配置的模型后，输入 /book 和原文。",
+        "Only models receive matching terms and conditions. Select a configured model with Ctrl+F and use /book.",
     )
 }
 
@@ -405,7 +405,10 @@ impl App {
             once.push_str(&p.site);
         }
         let provider = alternate.map(|p| p.id.clone());
-        let mut scopes = vec![("once".into(), once)];
+        let mut scopes = Vec::new();
+        if provider.is_some() {
+            scopes.push(("once".into(), once));
+        }
         if session.is_some() {
             scopes.push((
                 "reading".into(),
@@ -438,7 +441,7 @@ impl App {
                 "Saving does not retranslate. Enabled matches accompany the source.",
             ),
             &scopes,
-            "once",
+            &scopes[0].0,
         ));
         form.push(field("book", tr(zh, "作品名（仅新建时填）", "Work name (new only)"), "", 1));
         let focus = focus.clone();

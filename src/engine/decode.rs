@@ -30,7 +30,6 @@ enum Wire {
 pub struct Decoder {
     protocol: Protocol,
     zh: bool,
-    word: bool,
     protected: bool,
     line_breaks: Vec<String>,
     limit: usize,
@@ -56,18 +55,14 @@ impl Decoder {
             "caiyun" => Protocol::Caiyun,
             _ => Protocol::Chat,
         };
-        let word = p.index() && r.purpose == "word" && r.word_offset.is_some();
         let limit = if !protocol.model() {
             512 * 1024
-        } else if word {
-            2 * 1024 * 1024
         } else {
             5 * 1024 * 1024
         };
         Self {
             protocol,
             zh: s.zh,
-            word,
             protected: r.text.contains("[[LX"),
             line_breaks: if protocol == Protocol::Youdao {
                 plain::line_breaks(&r.text)
@@ -345,7 +340,7 @@ impl Decoder {
     }
 
     pub fn partial(&self) -> String {
-        if self.word || self.protected {
+        if self.protected {
             return String::new();
         }
         let text = self.visible();
@@ -385,16 +380,6 @@ impl Decoder {
         let text = self.visible();
         if text.trim().is_empty() {
             return Err(self.no_text());
-        }
-        if self.word {
-            let error = tr(self.zh, "无法定位所选词的译文。", "Word alignment unavailable.");
-            let text = crate::text::canonical_markers(text, false);
-            let (_, tail) = text.split_once("[[LX1]]").ok_or(error)?;
-            let (word, _) = tail.split_once("[[LX2]]").ok_or(error)?;
-            if text.matches("[[LX").count() != 2 || word.trim().is_empty() {
-                return Err(error.into());
-            }
-            return Ok(word.trim().to_owned());
         }
         // 正文自带的保护标记由文本层按段身份回填；拒绝模型凭空生成的控制标记。
         if !self.protected && text.contains("[[LX") {

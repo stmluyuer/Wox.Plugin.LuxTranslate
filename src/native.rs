@@ -37,9 +37,13 @@ pub struct Panel {
     pub return_full: bool,
     pub show_source: bool,
     pub lookup: Lookup,
+    pub lookup_id: String,
+    pub lookup_origin: String,
+    pub lookup_site: String,
+    pub lookup_context: bool,
     pub capture: bool,
     pub without: bool,
-    pub refine: bool,
+    pub refine: Option<String>,
     pub adopt: bool,
     pub back: bool,
     pub undo: bool,
@@ -503,13 +507,10 @@ impl State {
             let mut other = vec![button("raw", tr(zh, "复制原文", "Copy source"), "text")];
             if self.can_review(p) {
                 other.push(button("correct", tr(zh, "纠正原文", "Edit source"), "text"));
-                other.push(button("context", tr(zh, "补充参考", "Context"), "text"));
-                if p.refine {
-                    let name = if p.section.is_some() {
-                        tr(zh, "精译本段 · 35B", "Refine section · 35B")
-                    } else {
-                        tr(zh, "精译 · 35B", "Refine · 35B")
-                    };
+                if !p.reference_target.is_empty() {
+                    other.push(button("context", tr(zh, "补充参考", "Context"), "text"));
+                }
+                if let Some(name) = &p.refine {
                     other.push(button("refine", name, "text"));
                 }
             }
@@ -614,7 +615,7 @@ impl State {
                 self.edit(Editor::Spelling, spelling.draft(&p.raw));
             }
             "correct" if self.can_review(p) => self.edit(Editor::Source, p.raw.clone()),
-            "context" if self.can_review(p) => self.edit(Editor::Context, p.context.clone()),
+            "context" if !p.reference_target.is_empty() && self.can_review(p) => self.edit(Editor::Context, p.context.clone()),
             "outline" if !p.outline.is_empty() => self.navigator = !self.navigator,
             "up" if self.navigator => self.outline_page = self.outline_page.saturating_sub(1),
             "down" if self.navigator => {
@@ -656,7 +657,7 @@ impl State {
             _ => {
                 let allowed = match handler {
                     "without" => p.without && (p.retry || self.details),
-                    "refine" => p.refine && self.can_review(p),
+                    "refine" => p.refine.is_some() && self.can_review(p),
                     "adopt" => p.candidates && p.adopt && !p.retry,
                     "back" => p.back,
                     "previous" => p.previous.is_some(),

@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use url::{Position, Url};
 use wox_plugin::StartHttpRequestOption;
 
-const INDEX: &str = "https://index-translate.bilibili.com/v1/chat/completions";
+// const INDEX: &str = "https://index-translate.bilibili.com/v1/chat/completions";
 const DEEPL: &str = "https://api-free.deepl.com/v2/translate";
 
 fn field<'a>(p: &'a Source, key: &str) -> &'a str {
@@ -21,7 +21,7 @@ fn field<'a>(p: &'a Source, key: &str) -> &'a str {
 fn endpoint(p: &Source) -> Result<Url, &'static str> {
     let invalid = "Invalid model base URL. / 模型接口地址无效。";
     let fixed = match p.provider.as_str() {
-        "index9" | "index35" => INDEX,
+        // "index9" | "index35" => INDEX,
         "deepl" => DEEPL,
         "microsoft" => plain::MICROSOFT,
         "youdao" => plain::YOUDAO,
@@ -31,7 +31,7 @@ fn endpoint(p: &Source) -> Result<Url, &'static str> {
     if !fixed.is_empty() {
         return Url::parse(fixed).map_err(|_| invalid);
     }
-    if !p.general() {
+    if !p.model() {
         return Err("Unsupported provider. / 不支持此翻译源。");
     }
     let mut url = Url::parse(field(p, "baseUrl")).map_err(|_| invalid)?;
@@ -83,7 +83,7 @@ fn blank(value: &Value) -> bool {
 pub fn idle_ms(p: &Source, s: &Settings) -> Result<i32, String> {
     let row = &p.row["requestTimeoutMs"];
     let ms =
-        if p.general() && !blank(row) { number(row).unwrap_or_default() } else { f64::from(s.timeout_ms) };
+        if p.model() && !blank(row) { number(row).unwrap_or_default() } else { f64::from(s.timeout_ms) };
     if !(1.0..=f64::from(i32::MAX)).contains(&ms) || ms.fract() != 0.0 {
         return Err(tr(
             s.zh,
@@ -157,12 +157,12 @@ fn validate_model(p: &Source, zh: bool) -> Result<(), String> {
 }
 
 fn destination(p: &Source, s: &Settings) -> Result<Url, String> {
-    if p.general() && field(p, "baseUrl").is_empty() {
+    if p.model() && field(p, "baseUrl").is_empty() {
         return Err(tr(s.zh, "请填写模型接口地址。", "Enter a model base URL.").into());
     }
     let url = endpoint(p)?;
-    if p.general() || p.provider == "deepl" {
-        let key = if p.general() { field(p, "apiKey") } else { s.deepl_key.trim() };
+    if p.model() || p.provider == "deepl" {
+        let key = if p.model() { field(p, "apiKey") } else { s.deepl_key.trim() };
         if key.is_empty() || key.chars().any(char::is_control) {
             return Err(tr(
                 s.zh,
@@ -173,7 +173,7 @@ fn destination(p: &Source, s: &Settings) -> Result<Url, String> {
         }
     }
     idle_ms(p, s)?;
-    if p.general() {
+    if p.model() {
         validate_model(p, s.zh)?;
     }
     Ok(url)
@@ -194,7 +194,8 @@ fn image_part(mime: &str, data: &str, claude: bool) -> Value {
 }
 
 fn model_body(p: &Source, s: &Settings, r: &Request, analysis: bool) -> Result<Value, String> {
-    if p.index() {
+    /* 暂停内置 Index 协议；通用约束由 prompt::translation 统一生成。
+    if matches!(p.provider.as_str(), "index9" | "index35") {
         let model = if p.provider == "index9" { "Index-Translate-9B" } else { "Index-Translate-35B-A3B" };
         let mut body = json!({
             "model":model, "messages":[{"role":"user"}], "temperature":0, "max_tokens":4096,
@@ -206,10 +207,11 @@ fn model_body(p: &Source, s: &Settings, r: &Request, analysis: bool) -> Result<V
                 image_part(mime, data, false),
             ])
         } else {
-            Value::String(prompt::index(r, s.zh)?)
+            Value::String(format!("{}\n\n【源文】\n{}", prompt::translation(r), r.text))
         };
         return Ok(body);
     }
+    */
 
     let claude = p.provider == "claude";
     let system = if analysis { prompt::analysis(r, s)? } else { prompt::translation(r) };
@@ -250,7 +252,7 @@ pub fn build(
     let url = destination(p, s)?;
     let analysis = !matches!(r.task.as_str(), "" | "translate" | "write");
     if analysis
-        && (!p.general() || r.image.is_some() || !matches!(r.task.as_str(), "word" | "explain" | "review"))
+        && (!p.model() || r.image.is_some() || !matches!(r.task.as_str(), "word" | "explain" | "review"))
     {
         return Err(tr(s.zh, "请选择支持文字解读的模型。", "Choose a text analysis model.").into());
     }
@@ -304,9 +306,7 @@ pub fn build(
         }
         body
     } else {
-        option = if p.index() {
-            option.header("User-Agent", "LuxTranslate")
-        } else if p.provider == "claude" {
+        option = if p.provider == "claude" {
             option.header("x-api-key", field(p, "apiKey")).header("anthropic-version", "2023-06-01")
         } else {
             option.header("Authorization", format!("Bearer {}", field(p, "apiKey")))

@@ -43,7 +43,7 @@ pub fn plan(input: &Input, s: &Settings, p: &Source, terms: &[Term], reading: Op
     let context = p.model() && input.mode != "single";
     let prior =
         reading.filter(|_| context).map(|r| context_window(&r.lines, &input.text)).unwrap_or_default();
-    let units = prepare(&input.text, prior.at, p.index());
+    let units = prepare(&input.text, prior.at, p.model());
     let to = if !input.to.is_empty() {
         input.to.as_str()
     } else if let Some(r) = reading.filter(|r| !r.to.is_empty()) {
@@ -96,7 +96,7 @@ pub fn plan(input: &Input, s: &Settings, p: &Source, terms: &[Term], reading: Op
 }
 
 pub fn prepare(text: &str, at: Option<usize>, batch: bool) -> Vec<Unit> {
-    let mut units: Vec<_> = split_blocks(text, batch)
+    let mut units: Vec<_> = split_blocks(text, true)
         .into_iter()
         .map(|part| Unit {
             rev: uid(),
@@ -196,10 +196,10 @@ pub fn detect_codes(drafts: &mut [Edition], sources: &[Source], allow_blocks: bo
         let Some((i, kind)) = &detected else { continue };
         e.code = match kind {
             Detected::Name(words) => Some(name_request(&mut e.units[*i], words, false)),
-            Detected::Fields { declarations, .. } if p.general() => {
+            Detected::Fields { declarations, .. } if p.model() => {
                 Some(CodeReading::Fields { declarations: declarations.clone() })
             }
-            Detected::Calls(_) if p.general() => Some(CodeReading::Calls),
+            Detected::Calls(_) if p.model() => Some(CodeReading::Calls),
             Detected::Fields { direct: Some(part), .. } | Detected::Calls(Some(part)) if p.provider == "microsoft" => {
                 Some(CodeReading::Direct { words: part.text.clone(), gap: part.gap.clone() })
             }
@@ -337,14 +337,15 @@ fn has_description(work: &[Unit]) -> bool {
 
 // 覆盖的原文范围包括中间的固定块，真正发给模型的段落不包括它们。
 fn plan_group(work: &[Unit], long_form: bool, names: bool) -> (usize, Vec<Protected>) {
-    let (budget, separator) = if long_form { (9_600, 32) } else { (BLOCK_LIMIT, 16) };
+    // 使用单段的安全预算，自配模型的输出上限可能只有 2048 tokens。
+    let (budget, separator) = (BLOCK_LIMIT, 16);
     let mut sections = Vec::new();
     let (mut count, mut size, mut offset) = (1, 0, 0);
     for (i, unit) in work.iter().enumerate() {
         if long_form && unit.fixed && !names {
             continue;
         }
-        if !unit.pending || (!long_form && sections.len() == 8) || unit.source.contains("[[LX") {
+        if !unit.pending || sections.len() == 8 || unit.source.contains("[[LX") {
             break;
         }
         let source = if names {
@@ -363,7 +364,7 @@ fn plan_group(work: &[Unit], long_form: bool, names: bool) -> (usize, Vec<Protec
         if !sections.is_empty() {
             size += separator;
         }
-        size += if long_form { section.text.len() } else { len16(source) };
+        size += len16(&section.text);
         if size > budget {
             break;
         }
@@ -410,7 +411,7 @@ pub fn next(
         )
         .into());
     }
-    let long_form = p.provider == "index9" && !e.from_ocr;
+    let long_form = p.model() && !e.from_ocr;
     let mut packets = Vec::new();
     let mut at = 0;
     while packets.len() < limit {
@@ -434,10 +435,10 @@ fn packet(e: &Edition, p: &Source, index: usize, long_form: bool, zh: bool) -> P
     let work = &e.units[index..];
     let source = work[0].source.as_str();
     let line = first_line(source);
-    let item = if p.index() && e.task == "translate" && (!e.separate || source == line) {
+    let item = if e.task == "translate" && (source == line || p.model() && !e.separate) {
         item_parts(line)
     } else { None };
-    let batch = p.index() && !e.separate;
+    let batch = p.model() && !e.separate;
     let separate_title = batch && item.is_some() && line == source && has_description(work);
     let (count, sections) = if separate_title {
         (2, Vec::new())
@@ -492,7 +493,7 @@ fn packet(e: &Edition, p: &Source, index: usize, long_form: bool, zh: bool) -> P
         } else { "" };
         let description = (!explanation.is_empty()).then(|| protect(explanation));
         let combined =
-            if p.index() && e.units.len() == 1 && e.context_kind == "reading" && packet.text == source {
+            if p.model() && e.units.len() == 1 && e.context_kind == "reading" && packet.text == source {
                 references.last().and_then(|s| continuation(s, source))
             } else {
                 None

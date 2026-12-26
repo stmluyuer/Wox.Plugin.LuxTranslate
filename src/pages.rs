@@ -25,8 +25,8 @@ fn commands(zh: bool) -> &'static str {
 }
 
 fn shortcuts(zh: bool) -> &'static str {
-    tr(zh, "回车复制译文 · 在操作菜单中展开预览\nCtrl+G 补说明 · Ctrl+J 精译 · Ctrl+Shift+G 带说明精译",
-        "Enter to copy · Expand the preview in Actions\nCtrl+G for context · Ctrl+J to refine · Ctrl+Shift+G for both")
+    tr(zh, "回车复制译文 · 在操作菜单中展开预览\nCtrl+J 换源重译 · 配置模型后 Ctrl+G 补说明、Ctrl+J 用模型重译",
+        "Enter to copy · Expand the preview in Actions\nCtrl+J to switch providers · With a model: Ctrl+G adds context, Ctrl+J retranslates via model")
 }
 
 fn scope(zh: bool) -> &'static str {
@@ -417,11 +417,7 @@ impl App {
     }
 
     fn source_name(&self, id: &str) -> String {
-        let zh = self.settings.zh;
-        match self.settings.source(id) {
-            Some(src) => src.site.clone(),
-            None => format!("{id} · {}", tr(zh, "来源不可用", "Unavailable provider")),
-        }
+        self.settings.source(id).map_or_else(|| self.settings.missing_label(id), |src| src.site.clone())
     }
 
     fn target_names(&self) -> Vec<String> {
@@ -451,8 +447,8 @@ impl App {
         };
         let summary = [
             names.as_str(),
-            t("同站 9B 和 35B 共用文字授权。截图联动只发识别文字；直接翻译原图要逐张确认。",
-              "9B and 35B share text permission. OCR sends only recognized text. Full images need individual confirmation."),
+            t("文字授权按来源分别管理。截图联动只发识别文字；直接翻译原图要逐张确认。",
+              "Text sharing is separate for each provider. OCR sends only recognized text. Full images need individual confirmation."),
             t("撤回会结束连读、取消待补框和进行中的截图翻译。已经发出的内容无法撤回。",
               "Revoking ends reading and cancels pending references and screenshot translation. Sent content cannot be recalled."),
         ].join("\n\n");
@@ -535,7 +531,7 @@ impl App {
                 continue;
             }
             let allowed = self.book.ok(src);
-            let connected = !src.general() || network_hosts.as_ref().is_some_and(|hosts|
+            let connected = !src.model() || network_hosts.as_ref().is_some_and(|hosts|
                 engine::host(src).is_ok_and(|h| hosts.contains(&h)));
             let network = if connected {
                 t("主机联网：已允许", "Network: allowed")
@@ -578,6 +574,11 @@ impl App {
         let Some(lane) = &self.book.reading else {
             if page == "stop" {
                 return vec![Row::new(t("当前没有连读", "Reading is off"), "").body(""), self.home_link()];
+            }
+            if self.settings.preferred_model(None).is_none() {
+                return vec![Row::new(t("连读需要语言模型", "Reading needs a language model"),
+                    t("请先在 LuxTranslate 设置中配置大模型", "Configure a model in LuxTranslate settings"))
+                    .actions(vec![Action::go(t("查看来源", "View providers"), "/access")]), self.home_link()];
             }
             let begin = t("输入连读的第一句", "Enter the first sentence");
             let start = Action::form(
@@ -769,16 +770,16 @@ impl App {
         ranked(vec![
             Row::new(title, sub).body(overview).actions(vec![
                 Action::go(t("返回翻译", "Back to translation"), ""), Action::go(sharing, "/access")]),
-            link(t("选来源或语言", "Provider or language"), "/pro ", "/9 · /pro · /ja:zh",
-                format!("{}\n\n{example}", t("/9 用 9B，/pro 用 35B。/ja:zh 指定日译中。可以组合，不改变默认设置。",
-                    "/9 uses 9B, /pro uses 35B. /ja:zh translates Japanese to Chinese. Combine without changing defaults.")),
-                t("用 35B 输入", "Type with 35B")),
+            link(t("选来源或语言", "Provider or language"), "/microsoft ", "/microsoft · /youdao · /caiyun · /ja:zh",
+                format!("{}\n\n{example}", t("Ctrl+F 选择来源。/microsoft /ja:zh 用微软日译中，不改变默认设置。",
+                    "Choose providers with Ctrl+F. /microsoft /ja:zh uses Microsoft for Japanese to Chinese without changing defaults.")),
+                t("用微软翻译", "Use Microsoft")),
             link(t("连读与词表", "Reading & glossary"), "/read", "/read · /once · /book · /terms",
-                t("/read 管理前文，后接原文开始连读。/book 只带命中的作品词条。默认源为微软且未指定或筛选来源时，这两项用哔哩哔哩 9B。/once 只发正文；/terms 管理词表。",
-                  "/read manages context; add text to start reading. /book includes matching work terms only. With Microsoft as default and no provider override or filter, both use Bilibili 9B. /once sends text alone. /terms manages glossaries."), open),
+                t("/read 管理前文，后接原文开始连读。/book 只带命中的作品词条。请用 Ctrl+F 选择一个已配置的模型。/once 只发正文；/terms 管理词表。",
+                  "/read manages context; add text to start reading. /book includes matching work terms only. Select a configured model with Ctrl+F. /once sends text alone. /terms manages glossaries."), open),
             link(t("表达与显示", "Writing & display"), "/write ", "/write · /panel · /bar · /copy",
-                format!("{}\n\n{copy_help}", t("/write 保留语气和承诺，默认用哔哩哔哩 9B。/panel 自动适应内容，/bar 在 Wox 中展开。",
-                  "/write uses Bilibili 9B by default to preserve tone and commitments. /panel adapts to content and /bar expands in Wox.")),
+                format!("{}\n\n{copy_help}", t("/write 配合模型保留语气和承诺，普通来源只翻正文。/panel 自动适应内容，/bar 在 Wox 中展开。",
+                  "/write uses a model to preserve tone and commitments. Other providers translate text only. /panel adapts to content and /bar expands in Wox.")),
                 t("开始表达", "Start writing")),
             link(t("选词与截图", "Selection & screenshots"), "/access", "/text · /ocr", quick, sharing),
             link(t("回看与取消", "Review & cancel"), "/recent", "/last · /recent · /history · /hide · /cancel",
@@ -819,14 +820,7 @@ impl App {
             targets[0].clone()
         };
         let mut tools = vec![Action::go(t("仅翻正文", "Text only"), "/once ")];
-        if multi {
-            tools.push(Action::go(
-                t("单次 9B · 不带前文或词表", "9B once · no context or glossary"),
-                "/9 /once /text ",
-            ));
-        }
         tools.extend([
-            Action::go(t("精译 · 哔哩哔哩 35B", "Refine · Bilibili 35B"), "/pro "),
             Action::go(t("开始连读", "Start reading"), "/read"),
             Action::go(t("对外表达", "Writing"), "/write "),
             Action::go(t("展开译文", "Expanded translation"), "/bar "),

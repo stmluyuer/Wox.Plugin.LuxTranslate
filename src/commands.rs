@@ -93,6 +93,7 @@ pub fn parse(q: &Query) -> Input {
                 literal = true;
                 break;
             }
+            // 旧命令仍解析为已停用的 ID，只提示换源，不把正文交给默认服务。
             "9" => input.provider = "index9".into(),
             "35" | "pro" => input.provider = "index35".into(),
             "microsoft" | "youdao" | "deepl" | "caiyun" => input.provider = cmd,

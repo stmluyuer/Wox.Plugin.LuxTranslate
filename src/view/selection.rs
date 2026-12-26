@@ -77,7 +77,7 @@ fn short(s: &str) -> bool {
 
 pub(super) fn document(p: &Panel) -> u64 {
     let mut hash = DefaultHasher::new();
-    (&p.id, p.section, &p.raw, &p.text, &p.anchors, p.lookup, p.withheld).hash(&mut hash);
+    (&p.id, p.section, &p.raw, &p.text, &p.anchors, p.lookup, &p.lookup_origin, p.withheld).hash(&mut hash);
     hash.finish()
 }
 
@@ -300,7 +300,8 @@ impl Selection {
             return None;
         }
         let local = &here[a.clone()];
-        if self.meaning.is_empty() && local.find(word) != local.rfind(word) {
+        // 单词直译没有词位信息，不能用第一处的词义标亮同句中的另一处。
+        if (self.meaning.is_empty() || !p.lookup_context) && local.find(word) != local.rfind(word) {
             return None;
         }
         // 先找有效分词的边界，再判断是否唯一。art 在 cart 中不算一次，
@@ -370,8 +371,11 @@ impl Selection {
                 props["tooltip"] =
                     json!(tr(p.zh, "查看变化量 · 本地说明", "Change in quantity · local note"));
             } else if source && p.lookup == Lookup::Direct {
-                props["tooltip"] =
-                    json!(tr(p.zh, "查本句中的词义 · 哔哩哔哩 9B", "Meaning in context · Bilibili 9B"));
+                props["tooltip"] = json!(format!("{} · {}", if p.lookup_context {
+                    tr(p.zh, "查本句中的词义", "Meaning in context")
+                } else {
+                    tr(p.zh, "仅翻译该词", "Translate word only")
+                }, p.lookup_site));
             } else if source && p.lookup == Lookup::Confirm {
                 props["tooltip"] = json!(tr(p.zh, "选中原词 · 不发送", "Select word · No request"));
             }
@@ -419,7 +423,7 @@ impl Selection {
                 let lookup = *source && p.lookup != Lookup::Off;
                 let offer = lookup && p.lookup == Lookup::Confirm && !self.busy && self.meaning.is_empty();
                 let caption = if lookup && !offer {
-                    tr(zh, "句中义", "In context")
+                    if p.lookup_context { tr(zh, "句中义", "In context") } else { tr(zh, "单词直译", "Word only") }
                 } else if *source {
                     tr(zh, "原文", "Source")
                 } else {
@@ -431,10 +435,14 @@ impl Selection {
                     if !self.error.is_empty() {
                         card.push(txt("lookup", &self.error, 14, warning(), true));
                     }
-                    card.push(label("scope", tr(zh, "仅本次发送该词和所在原句给哔哩哔哩 9B",
-                        "Share this word and sentence with Bilibili 9B once"), soft()));
+                    let scope = if p.lookup_context {
+                        tr(zh, "仅本次发送该词和所在原句给", "Share word and sentence once with")
+                    } else {
+                        tr(zh, "仅本次发送所选词给", "Share only this word once with")
+                    };
+                    card.push(label("scope", &format!("{scope} {}", p.lookup_site), soft()));
                     controls.push(button(&format!("lookupOnce{}", self.request),
-                        tr(zh, "查本句中的词义", "Look up in context"), "secondary"));
+                        tr(zh, "确认查词", "Look up once"), "secondary"));
                 } else if lookup {
                     let value = if self.busy {
                         tr(zh, "正在查词…", "Looking up…")
@@ -463,12 +471,16 @@ impl Selection {
         }
         if p.lookup != Lookup::Off && self.left.iter().any(|h| h.measure.is_none()) {
             let hint = if p.lookup == Lookup::Direct {
-                tr(zh, "点原词查义 · 仅将该词和所在句交给哔哩哔哩 9B",
-                    "Click a word · sends word and sentence to Bilibili 9B")
+                if p.lookup_context {
+                    tr(zh, "点词查义 · 发送该词和所在句给", "Click to send word and sentence to")
+                } else {
+                    tr(zh, "点词直译 · 仅发送该词给", "Click to send only the word to")
+                }
             } else {
                 tr(zh, "点原词选择 · 确认查义才发送", "Select a word · Only sent after confirmation")
             };
-            items.push(label("help", hint, soft()));
+            let hint = if p.lookup == Lookup::Direct { format!("{hint} {}", p.lookup_site) } else { hint.into() };
+            items.push(label("help", &hint, soft()));
         } else if !short(&p.raw) && !p.outline.is_empty() {
             items.push(label("help", tr(zh, "打开单段可点词查义", "Open a section to look up a word"), soft()));
         }

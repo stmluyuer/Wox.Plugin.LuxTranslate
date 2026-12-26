@@ -8,20 +8,6 @@ fn edit_action(label: &str, f: &Focus, edit: Edit) -> Action {
 }
 
 impl App {
-    pub(super) fn primary_model(&self, scope: &Edition) -> String {
-        self.settings
-            .source(&scope.owner)
-            .filter(|p| p.model())
-            .map_or_else(|| "index9".to_owned(), |p| p.id.clone())
-    }
-    pub(super) fn note_provider(&self, scope: &Edition) -> String {
-        if self.settings.source("index35").is_some_and(|p| p.origin == scope.origin) {
-            "index35".into()
-        } else {
-            self.primary_model(scope)
-        }
-    }
-
     pub(super) fn result_actions(
         &self,
         d: &Entry,
@@ -41,6 +27,7 @@ impl App {
         let section = f.section;
         let candidate = f.index(d) != Some(d.active);
         let automatic = section.is_none() && e.code.as_ref().is_some_and(|m| !m.manual());
+        let model = self.settings.preferred_model(Some(scope));
         let mut out = Vec::new();
         let route = |label: &str, page: &str| Action::go(label, format!("/{page} {}", d.id));
         let at = f.placement(d, e);
@@ -163,17 +150,6 @@ impl App {
                 };
                 out.push(Action::new(label, move |app, c, id| app.undo(c, id, &focus)).named("undo"));
             }
-            if let Some(note @ (ModeNote::PlainBook | ModeNote::PlainWrite)) = e.mode_note.filter(|_| section.is_none()) {
-                let use_book = note == ModeNote::PlainBook;
-                let label = if use_book {
-                    t("使用当前作品词条重译 · 9B", "Use active glossary · 9B")
-                } else {
-                    t("按对外表达重译 · 9B", "Rewrite for sending · 9B")
-                };
-                out.push(edit_action(label, f, Edit {
-                    provider: Some("index9".into()), use_book, ..Edit::default()
-                }));
-            }
             if automatic {
                 out.push(edit_action(
                     t("按普通文本重译", "Retranslate as plain text"),
@@ -195,28 +171,35 @@ impl App {
                     ));
                 }
             }
-            let label = if !basis.detail.is_empty() {
-                t("附本条用途精译 · 35B", "Refine with item description · 35B")
-            } else if !basis.references.is_empty()
-                && self.settings.source("index35").is_some_and(|p| p.origin == scope.origin)
-            {
-                t("带参考精译 · 35B", "Refine with context · 35B")
-            } else if basis.unavailable {
-                t("缺少原参考 · 精译此处 · 35B", "Missing context · Refine · 35B")
-            } else {
-                t("精译此处 · 哔哩哔哩 35B", "Refine · Bilibili 35B")
-            };
-            out.push(
-                edit_action(label, f, Edit { provider: Some("index35".into()), ..Edit::default() })
-                    .key("ctrl+j")
-                    .named("refine"),
-            );
+            if let Some(p) = model {
+                let use_book = section.is_none() && e.mode_note == Some(ModeNote::PlainBook);
+                let label = if use_book {
+                    t("使用当前作品词条重译", "Use active glossary")
+                } else if section.is_none() && e.mode_note == Some(ModeNote::PlainWrite) {
+                    t("按对外表达重译", "Rewrite for sending")
+                } else if p.origin != scope.origin {
+                    t("用模型精译此处", "Refine with model")
+                } else if !basis.detail.is_empty() {
+                    t("附本条用途重译", "Retranslate with item description")
+                } else if !basis.references.is_empty() {
+                    t("带参考重译", "Retranslate with context")
+                } else if basis.unavailable {
+                    t("缺少原参考 · 重译此处", "Missing context · Retranslate")
+                } else {
+                    t("重译此处", "Retranslate selection")
+                };
+                out.push(
+                    edit_action(&format!("{label} · {}", p.name), f, Edit {
+                        provider: Some(p.id.clone()), use_book, ..Edit::default()
+                    }).key("ctrl+j").named("refine"),
+                );
+            }
         }
         if section.is_none()
             && !pipeline::waiting_on_qualifier(&e.units)
             && e.units.iter().filter(|u| !u.source.trim().is_empty()).count() > 1
         {
-            let label = t("逐句对照 / 局部精译", "Compare and refine sections");
+            let label = t("逐句对照 / 局部重译", "Compare and retranslate sections");
             out.push(if candidate {
                 Action::go(label, format!("/sections {} 0 {}", d.id, f.identity))
             } else {
@@ -227,12 +210,11 @@ impl App {
             .settings
             .sources
             .iter()
-            .filter(|s| s.model())
+            .filter(|s| s.model() && crate::engine::validate(s, &self.settings).is_ok())
             .map(|s| (s.id.clone(), s.site.clone()))
             .collect();
         let all: Vec<_> =
             self.settings.sources.iter().map(|s| (s.id.clone(), s.site.clone())).collect();
-        let primary = self.primary_model(scope);
         let mut next = basis.references.clone();
         if !basis.detail.is_empty() {
             next.push(basis.detail.clone());
@@ -302,119 +284,109 @@ impl App {
                 ));
             }
         }
-        let focus = f.clone();
-        out.push(
-            Action::form(
-                t("补上下文 · 只重译此处", "Add context · Revise selection"),
-                vec![
-                    field("reference", &note, &reference, 4),
-                    choice(
-                        "destination",
-                        t("原文和参考发给", "Send source and reference to"),
-                        &models,
-                        &primary,
-                    ),
-                ],
-                move |app, c, id, v| {
-                    app.revise(
-                        c,
-                        id,
-                        &focus,
-                        Edit {
-                            provider: Some(value(v, "destination").into()),
-                            references: Some(refs(value(v, "reference"))),
-                            ..Edit::default()
-                        },
-                    )
-                },
-            )
-            .key("ctrl+g"),
-        );
-        if primary != "index35" {
+        if let Some(model) = model {
+            let primary = &model.id;
             let focus = f.clone();
             out.push(
                 Action::form(
-                    t("带说明精译 · 仅请求 35B", "Refine with a note · Only 35B"),
-                    vec![field("reference", &note, &reference, 4)],
+                    t("补上下文 · 只重译此处", "Add context · Revise selection"),
+                    vec![
+                        field("reference", &note, &reference, 4),
+                        choice(
+                            "destination",
+                            t("原文和参考发给", "Send source and reference to"),
+                            &models,
+                            primary,
+                        ),
+                    ],
                     move |app, c, id, v| {
                         app.revise(
                             c,
                             id,
                             &focus,
                             Edit {
-                                provider: Some("index35".into()),
+                                provider: Some(value(v, "destination").into()),
                                 references: Some(refs(value(v, "reference"))),
                                 ..Edit::default()
                             },
                         )
                     },
                 )
-                .key("ctrl+shift+g"),
+                .key("ctrl+g"),
             );
-        }
-        let focus = f.clone();
-        out.push(
-            Action::new(
-                t("再框一条作参考 · Screenshot OCR", "Capture reference · Screenshot OCR"),
-                move |app, c, _| app.capture_reference(c, &focus),
-            )
-            .named("capture"),
-        );
-        if let Some(previous) = self.book.recent.iter().find(|other| other.id != d.id) {
-            let other = previous.current().source();
-            let other_focus = Focus::new(previous, previous.active, None);
             let focus = f.clone();
-            let here = raw.to_owned();
-            out.push(Action::form(
-                t("引用另一条 · 不改动它", "Use another result as context"),
-                vec![
-                    choice(
-                        "where",
-                        t("哪一条是待译原文？", "Which source to translate?"),
-                        &[
-                            ("this".into(), format!("{}{}", t("本条：", "This: "), view::brief(raw, 50))),
-                            (
-                                "other".into(),
-                                format!("{}{}", t("另一条：", "Other: "), view::brief(&other, 50)),
-                            ),
-                        ],
-                        "this",
-                    ),
-                    choice(
-                        "destination",
-                        t("只发这两处原文给", "Send only these two texts to"),
-                        &models,
-                        &primary,
-                    ),
-                    field("reference", t("另一条原文 · 可删减", "Other source · edit as needed"), &other, 4),
-                ],
-                move |app, c, id, v| {
-                    let swapped = value(v, "where") == "other";
-                    let body = value(v, "reference");
-                    app.revise(
-                        c,
-                        id,
-                        if swapped { &other_focus } else { &focus },
-                        Edit {
-                            text: swapped.then(|| body.to_owned()),
-                            references: Some(refs(if swapped { &here } else { body })),
-                            provider: Some(value(v, "destination").into()),
-                            strip_extras: true,
-                            ..Edit::default()
-                        },
-                    )
-                },
-            ));
+            out.push(
+                Action::new(
+                    t("再框一条作参考 · Screenshot OCR", "Capture reference · Screenshot OCR"),
+                    move |app, c, _| app.capture_reference(c, &focus),
+                )
+                .named("capture"),
+            );
+            if let Some(previous) = self.book.recent.iter().find(|other| other.id != d.id) {
+                let other = previous.current().source();
+                let other_focus = Focus::new(previous, previous.active, None);
+                let focus = f.clone();
+                let here = raw.to_owned();
+                out.push(Action::form(
+                    t("引用另一条 · 不改动它", "Use another result as context"),
+                    vec![
+                        choice(
+                            "where",
+                            t("哪一条是待译原文？", "Which source to translate?"),
+                            &[
+                                ("this".into(), format!("{}{}", t("本条：", "This: "), view::brief(raw, 50))),
+                                (
+                                    "other".into(),
+                                    format!("{}{}", t("另一条：", "Other: "), view::brief(&other, 50)),
+                                ),
+                            ],
+                            "this",
+                        ),
+                        choice(
+                            "destination",
+                            t("只发这两处原文给", "Send only these two texts to"),
+                            &models,
+                            primary,
+                        ),
+                        field("reference", t("另一条原文 · 可删减", "Other source · edit as needed"), &other, 4),
+                    ],
+                    move |app, c, id, v| {
+                        let swapped = value(v, "where") == "other";
+                        let body = value(v, "reference");
+                        app.revise(
+                            c,
+                            id,
+                            if swapped { &other_focus } else { &focus },
+                            Edit {
+                                text: swapped.then(|| body.to_owned()),
+                                references: Some(refs(if swapped { &here } else { body })),
+                                provider: Some(value(v, "destination").into()),
+                                strip_extras: true,
+                                ..Edit::default()
+                            },
+                        )
+                    },
+                ));
+            }
         }
         let focus = f.clone();
-        let base = self.settings.source(&scope.owner).map_or(primary.as_str(), |p| p.id.as_str());
+        let base = self.settings.source(&scope.owner)
+            .filter(|p| p.origin == scope.origin)
+            .map_or(all[0].0.as_str(), |p| p.id.as_str());
+        let mut correction = vec![
+            field("source", t("只改译本，不覆盖 OCR 记录", "Does not change the OCR record"), raw, 4),
+            choice("destination", t("在线来源", "Provider"), &all, base),
+        ];
+        if model.is_some() {
+            correction.push(field("tone", t("语气（仅模型可用）", "Tone (models only)"), &scope.tone, 1));
+        }
         out.push(Action::form(
-            t("纠正原文 / 调整语气", "Edit source / tone"),
-            vec![
-                field("source", t("只改译本，不覆盖 OCR 记录", "Does not change the OCR record"), raw, 4),
-                field("tone", t("语气（可选）", "Tone (optional)"), &scope.tone, 1),
-                choice("destination", t("在线来源", "Provider"), &all, base),
-            ],
+            if model.is_some() {
+                t("纠正原文 / 调整语气", "Edit source / tone")
+            } else {
+                t("纠正原文", "Edit source")
+            },
+            correction,
             move |app, c, id, v| {
                 app.revise(
                     c,
@@ -442,7 +414,7 @@ impl App {
                         &format!("{raw}{}{}", next.before, next.source),
                         5,
                     ),
-                    choice("destination", t("在线来源", "Provider"), &models, &primary),
+                    choice("destination", t("在线来源", "Provider"), &all, base),
                 ],
                 move |app, c, id, v| {
                     app.revise(
@@ -529,8 +501,7 @@ impl App {
                 }));
             }
             out.extend(self.study_actions(f, raw));
-            let model = self.settings.source(&primary);
-            out.extend(self.term_actions(f, raw, target, model.filter(|p| p.origin != scope.origin)));
+            out.extend(self.term_actions(f, raw, target, model));
             out.push(Action::go(t("管理作品词表", "Manage glossary"), "/terms"));
             let plain = self.settings.source(&scope.owner).is_some_and(|p| !p.model());
             if let Some(p) = model.filter(|p| section.is_none() && (p.origin == scope.origin || plain)) {
@@ -539,11 +510,7 @@ impl App {
                 let origin = p.origin.clone();
                 let label = p.name.clone();
                 out.push(Action::form(
-                    if p.origin == scope.origin {
-                        t("从这里连读", "Start continuous reading")
-                    } else {
-                        t("从这里连读 · 哔哩哔哩 9B", "Start continuous reading · Bilibili 9B")
-                    },
+                    format!("{} · {}", t("从这里连读", "Start continuous reading"), p.name),
                     vec![
                         choice(
                             "scope",
@@ -616,13 +583,14 @@ impl App {
             }
         }
         let focus = f.clone();
-        out.push(Action::form(
+        let other = all.iter().find(|(id, _)| id != base).map_or(base, |(id, _)| id.as_str());
+        let switch = Action::form(
             if done {
                 t("换在线来源 · 不带旧前文", "Switch providers · no context")
             } else {
                 t("换来源 · 只补未完成段", "Switch and resume unfinished parts")
             },
-            vec![choice("provider", t("只发送正文给", "Send only the text to"), &all, "index9")],
+            vec![choice("provider", t("只发送正文给", "Send only the text to"), &all, other)],
             move |app, c, id, v| {
                 app.revise(
                     c,
@@ -638,8 +606,9 @@ impl App {
                     },
                 )
             },
-        ));
-        if done && (section.is_some() || e.code.is_none()) && e.units.iter().any(|u| !u.fixed) {
+        );
+        out.push(if done && model.is_none() { switch.key("ctrl+j") } else { switch });
+        if done && model.is_none() && (section.is_some() || e.code.is_none()) && e.units.iter().any(|u| !u.fixed) {
             out.push(edit_action(t("重新翻译", "Translate again"), f, Edit::default()));
         }
         if d.editions.len() > 1 {

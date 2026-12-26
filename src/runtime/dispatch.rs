@@ -282,15 +282,8 @@ impl App {
             let mut requests = Vec::new();
             match &work.payload {
                 Payload::Passage { edition, prior, .. } => {
-                    // 单源 Index 截图每轮最多两组；等本轮全部校验成功才继续。
                     // 自配付费模型保持串行，避免首组失败后仍发出更多计费请求。
-                    let limit = if p.index() && work.detached && edition.from_ocr {
-                        2
-                    } else if p.model() {
-                        1
-                    } else {
-                        share
-                    };
+                    let limit = if p.model() { 1 } else { share };
                     let packets = pipeline::next(edition, p, zh, limit.clamp(1, free), prior)?;
                     // 有效期未知的令牌只用在刚登录成功的这一轮，不能反复触发登录。
                     let mut jwt = "";
@@ -404,7 +397,7 @@ impl App {
             Err(tr(zh, "翻译已取消", "Translation cancelled").into())
         } else if event.status_code != 0 && !(200..300).contains(&event.status_code) {
             Err(http_failure(event.status_code,
-                active.work.source.general() || active.work.source.provider == "deepl", zh))
+                active.work.source.model() || active.work.source.provider == "deepl", zh))
         } else if now.saturating_sub(part.last_chunk) >= active.idle
             || event.err_code == HttpFetchErrorCode::Timeout
         {

@@ -38,7 +38,7 @@ pub fn guarded_copy(c: &Context, revision: Option<&str>, text: &str) -> CopyIfUn
 
 fn hosts(sources: &[Source]) -> Result<Vec<String>, String> {
     let mut hosts = Vec::new();
-    for source in sources.iter().filter(|p| p.general()) {
+    for source in sources.iter().filter(|p| p.model()) {
         let host = engine::host(source)?;
         if !hosts.contains(&host) {
             hosts.push(host);
@@ -59,7 +59,7 @@ pub fn connected(c: &Context, sources: &[Source]) -> bool {
 
 // 发送范围页一次读取许可，避免为表格里每个自配模型重复跨越 WASM 边界。
 pub fn network_hosts(c: &Context, sources: &[Source]) -> Option<Vec<String>> {
-    if !sources.iter().any(Source::general) {
+    if !sources.iter().any(Source::model) {
         return Some(Vec::new());
     }
     let grants = WoxApi.list_network_permissions(c, ListNetworkPermissionsOption::default());

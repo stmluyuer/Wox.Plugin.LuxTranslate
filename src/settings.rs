@@ -12,7 +12,13 @@ const MODELS: &str = "lux3_llm_provider_table";
 const TIMEOUT: &str = "lux3_request_timeout_ms";
 const HISTORY_LIMIT: &str = "lux3_history_limit";
 const DEFAULT_TIMEOUT_MS: i32 = 10_000;
-const BUILTINS: &[&str] = &[DEFAULT_PROVIDER_ID, "index9", "index35", "youdao", "caiyun", "deepl"];
+const BUILTINS: &[&str] = &[
+    DEFAULT_PROVIDER_ID,
+    // "index9", "index35", // 暂停内置 Index 服务；同时撤下清单中的联网域名。
+    "youdao", "caiyun", "deepl",
+];
+// 保留旧 ID，不能让自配模型接管旧快捷指令、筛选或历史条目。
+const RETIRED: &[&str] = &["index9", "index35"];
 const CUSTOM: &[&str] = &["openai", "claude", "deepseek", "llm_custom"];
 
 // SDK 的 get_setting 在宿主报错时也返回空串，无法区分“未设置”和“读失败”。
@@ -78,13 +84,19 @@ fn selected_ids(raw: &str) -> Result<Vec<String>, String> {
             ids.push(id.to_owned());
         }
     }
+    // 混选保留剩余接收方；只有停用源时不能把空列表误解为同意改发默认源。
+    if ids.iter().any(|id| !RETIRED.contains(&id.as_str())) {
+        ids.retain(|id| !RETIRED.contains(&id.as_str()));
+    } else {
+        ids.truncate(1);
+    }
     Ok(ids)
 }
 
-fn label(provider: &str, zh: bool) -> &str {
+fn label(provider: &str) -> &str {
     match provider {
-        "index9" => tr(zh, "哔哩哔哩 · Index-Translate-9B", "Bilibili · Index-Translate-9B"),
-        "index35" => tr(zh, "哔哩哔哩 · Index-Translate-35B-A3B", "Bilibili · Index-Translate-35B-A3B"),
+        // "index9" => tr(zh, "哔哩哔哩 · Index-Translate-9B", "Bilibili · Index-Translate-9B"),
+        // "index35" => tr(zh, "哔哩哔哩 · Index-Translate-35B-A3B", "Bilibili · Index-Translate-35B-A3B"),
         "microsoft" => "Microsoft",
         "youdao" => "Youdao",
         "caiyun" => "Caiyun",
@@ -98,7 +110,10 @@ fn label(provider: &str, zh: bool) -> &str {
 
 impl Settings {
     pub(crate) fn missing_label(&self, id: &str) -> String {
-        if id == "deepl" {
+        if RETIRED.contains(&id) {
+            tr(self.zh, "此来源已停用 · 请在设置中重选来源或用 /microsoft",
+                "Provider retired · Choose a provider in settings or use /microsoft").into()
+        } else if id == "deepl" {
             tr(self.zh, "DeepL · 请先填写密钥", "DeepL · API key required").into()
         } else if let Some(issue) = &self.model_issue {
             issue.clone()
@@ -109,29 +124,24 @@ impl Settings {
 }
 
 fn filter_problem(zh: bool) -> String {
-    tr(zh, "来源筛选无法读取 · 请在 /access 重置筛选，或用 /9 等指令指定来源",
-        "Cannot read the filter. Reset it in /access or specify a provider such as /9.").into()
+    tr(zh, "来源筛选无法读取 · 请在 /access 重置筛选，或用 /microsoft 等指令指定来源",
+        "Cannot read the filter. Reset it in /access or specify a provider such as /microsoft.").into()
 }
 
-fn source(id: &str, provider: &str, zh: bool, row: &Value) -> Source {
+fn source(id: &str, provider: &str, row: &Value) -> Source {
     // 名称和模型列有时误粘贴了完整接口或密钥。不能让这些内容进入筛选、历史和复制候选。
     let key = row["apiKey"].as_str().unwrap_or_default().trim();
     let display = |field: &str| row[field].as_str().map(str::trim).filter(|v| {
         !v.is_empty() && !v.contains("://") && !v.chars().any(char::is_control)
             && (key.is_empty() || !v.contains(key))
     });
-    let mut name = display("name").unwrap_or_else(|| label(provider, zh)).to_owned();
+    let mut name = display("name").unwrap_or_else(|| label(provider)).to_owned();
     if let Some(model) = display("model") {
         name.push_str(" · ");
         name.push_str(model);
     }
     // 授权针对服务身份，不能将剪裁过的请求 URL、模型名或显示文案拿来计算摘要。
-    // 缺失字段在 JS 的数组中是 null；两档 Index 仅共享文字许可。
-    let identity = if matches!(provider, "index9" | "index35") {
-        "bilibili-text-v3".to_owned()
-    } else {
-        json!([id, provider, row["baseUrl"], row["model"]]).to_string()
-    };
+    let identity = json!([id, provider, row["baseUrl"], row["model"]]).to_string();
     let origin = format!("{:x}", Sha256::digest(identity.as_bytes()));
     let mut entry = Source {
         id: id.into(),
@@ -147,7 +157,7 @@ fn source(id: &str, provider: &str, zh: bool, row: &Value) -> Source {
 
 fn set_site(p: &mut Source) {
     p.site = match crate::engine::host(p) {
-        Ok(host) if p.general() => format!("{host} · {}", p.name),
+        Ok(host) if p.model() => format!("{host} · {}", p.name),
         Ok(host) => format!("{} · {host}", p.name),
         Err(_) => p.name.clone(),
     };
@@ -160,7 +170,7 @@ fn distinguish_models(sources: &mut [Source]) {
     }
     // 两个不同端点可以使用同一模型名；同一端点也可能有多行不同参数。
     // 标注模型列表中的序号，主机只在选来源、确认发送时显示，不写进历史。
-    for (index, source) in sources.iter_mut().filter(|p| p.general()).enumerate() {
+    for (index, source) in sources.iter_mut().filter(|p| p.model()).enumerate() {
         if counts[&source.name.to_lowercase()] > 1 {
             source.name.push_str(&format!(" · #{}", index + 1));
             set_site(source);
@@ -169,15 +179,15 @@ fn distinguish_models(sources: &mut [Source]) {
 }
 
 fn option_title(source: &Source) -> &str {
-    if source.general() { &source.site } else { &source.name }
+    if source.model() { &source.site } else { &source.name }
 }
 
-fn model_rows(ctx: &Context, raw: &str, zh: bool) -> Result<Vec<Source>, String> {
+fn model_rows(ctx: &Context, raw: &str) -> Result<Vec<Source>, String> {
     if raw.is_empty() {
         return Ok(Vec::new());
     }
     let mut rows: Vec<Value> = serde_json::from_str(raw).map_err(|_| invalid(MODELS))?;
-    let mut ids: HashSet<String> = BUILTINS.iter().chain(CUSTOM).map(|s| s.to_string()).collect();
+    let mut ids: HashSet<String> = BUILTINS.iter().chain(RETIRED).chain(CUSTOM).map(|s| s.to_string()).collect();
     let mut changed = false;
     let mut sources = Vec::new();
     for row in &mut rows {
@@ -192,7 +202,7 @@ fn model_rows(ctx: &Context, raw: &str, zh: bool) -> Result<Vec<Source>, String>
             changed = true;
         }
         ids.insert(id.clone());
-        sources.push(source(&id, &provider, zh, row));
+        sources.push(source(&id, &provider, row));
     }
     // 只修复新建或复制行，在原 JSON 上改 id，保留未知列和字符串类型。
     if changed {
@@ -230,10 +240,10 @@ impl Catalog {
         let mut sources = Vec::new();
         for &id in BUILTINS {
             if id != "deepl" || !deepl_key.is_empty() {
-                sources.push(source(id, id, zh, &Value::Null));
+                sources.push(source(id, id, &Value::Null));
             }
         }
-        let model_issue = match model_rows(ctx, read_setting(ctx, MODELS)?.trim(), zh) {
+        let model_issue = match model_rows(ctx, read_setting(ctx, MODELS)?.trim()) {
             Ok(models) => {
                 sources.extend(models);
                 distinguish_models(&mut sources);
@@ -354,6 +364,8 @@ impl Catalog {
         if let Some(raw) = chosen.get(&self.refinement_id) {
             if let Ok(next) = selected_ids(raw) {
                 if (!next.is_empty() || raw.trim().is_empty() || raw == "[]")
+                    // 旧筛选只含停用源时，Wox 可能回显空值；这不是用户主动选择默认来源。
+                    && !(next.is_empty() && effective.iter().any(|id| RETIRED.contains(&id.as_str())))
                     && next != effective
                     && next.iter().all(|id| s.source(id).is_some() || effective.contains(id))
                 {
@@ -376,7 +388,9 @@ impl Catalog {
         let mut options: Vec<_> = s.sources.iter().map(|v| json!({"Value":v.id,"Title":option_title(v)})).collect();
         // 保留有效选择，不把已删除的模型悄悄改成默认来源。用户仍可在筛选里逐项取消它。
         for id in effective.iter().filter(|id| s.source(id).is_none()) {
-            options.push(json!({"Value":id, "Title":s.missing_label(id)}));
+            if !RETIRED.contains(&id.as_str()) {
+                options.push(json!({"Value":id, "Title":s.missing_label(id)}));
+            }
         }
         let title = if self.outside_reading {
             tr(s.zh, "翻译源 · 暂不连读", "Translation providers · Reading paused")
@@ -387,7 +401,7 @@ impl Catalog {
         };
         Ok((json!([{
             "Id": self.refinement_id, "Title": title,
-            "Type": "multiSelect", "Options": options, "DefaultValue": effective, "Hotkey": ""
+            "Type": "multiSelect", "Options": options, "DefaultValue": effective.iter().filter(|id| !RETIRED.contains(&id.as_str())).collect::<Vec<_>>(), "Hotkey": ""
         }]), changed))
     }
 
@@ -419,9 +433,12 @@ fn provider_field(key: &str, s: &Settings) -> Value {
     let mut missing = false;
     for id in ids.iter().filter(|id| s.source(id).is_none()) {
         missing = true;
-        options.push(json!({"Value":id, "Label":"i18n:settings_source_missing"}));
+        if !RETIRED.contains(&id.as_str()) {
+            options.push(json!({"Value":id, "Label":"i18n:settings_source_missing"}));
+        }
     }
     let tooltip = match (multi, missing, ids.len()) {
+        _ if ids.iter().any(|id| RETIRED.contains(&id.as_str())) => s.missing_label(&ids[0]),
         (true, _, _) if s.filter_issue.is_some() => filter_problem(s.zh),
         (false, true, _) => "i18n:settings_provider_missing".to_owned(),
         (false, false, _) => String::new(),

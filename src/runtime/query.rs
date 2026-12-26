@@ -288,19 +288,6 @@ impl App {
             Err(message) => {
                 let mut actions =
                     vec![Action::go(tr(zh, "来源与发送范围", "Providers and sharing"), "/access")];
-                if input.mode == "read" {
-                    actions.insert(
-                        0,
-                        Action::go(
-                            tr(zh, "用 9B 开始连读", "Read with 9B"),
-                            format!(
-                                "/9 /read /{} {}",
-                                if input.origin == "ocr" { "ocr" } else { "text" },
-                                input.text
-                            ),
-                        ),
-                    );
-                }
                 actions.push(Action::copy(tr(zh, "复制原文", "Copy source"), &input.text));
                 let row =
                     Row::new(message, tr(zh, "未发送 · 请重新选择来源", "Not sent · Choose a provider"))
@@ -394,9 +381,9 @@ impl App {
             vec![r.owner.clone()]
         } else if !s.visible.is_empty() {
             s.visible.clone()
-        } else if s.default_id == "microsoft" && matches!(input.mode.as_str(), "read" | "book" | "write") {
-            // 只有主动请求模型能力时才换接收方，普通正文不因命中词条而转发。
-            vec!["index9".into()]
+        } else if read && s.source(&s.default_id).is_some_and(|p| !p.model()) {
+            // 连读开始前一定会显示接收方并确认。普通输入、词表和写作不自动改发。
+            vec![s.preferred_model(None).map_or_else(|| s.default_id.clone(), |p| p.id.clone())]
         } else {
             vec![s.default_id.clone()]
         };
@@ -415,7 +402,12 @@ impl App {
             }
         }
         if read && (sources.len() != 1 || !sources[0].model()) {
-            return Err(tr(s.zh, "连读需要单一模型来源", "Reading needs a single model").into());
+            let reason = if s.preferred_model(None).is_none() {
+                tr(s.zh, "连读需要模型 · 请在设置中配置可用的大模型", "Configure a language model in Settings for reading")
+            } else {
+                tr(s.zh, "连读需要单一模型 · 请用 Ctrl+F 只选一个模型", "Select one model with Ctrl+F for reading")
+            };
+            return Err(reason.into());
         }
         let paused = lane.is_some_and(|r| r.paused(pid, &sources[0].origin));
         let lane = lane.filter(|_| !paused);
@@ -477,7 +469,6 @@ impl App {
         let zh = self.settings.zh;
         let local = plan.drafts.iter().all(|d| !d.error.is_empty() || d.complete());
         let targets = plan.targets(zh);
-        let multi = !local && plan.sources.len() > 1;
         let new_access = grant && plan.recipients().iter().any(|p| !self.book.ok(p));
         let title = if grant {
             tr(zh, "确认文字发送范围", "Review text sharing")
@@ -569,23 +560,15 @@ impl App {
                 move |app, c, id| app.confirm(c, id, &a, Approval::Once));
             options.insert(usize::from(plan.input.mode != "single"), once);
         }
-        if multi {
-            let a = plan.clone();
-            options.push(
-                Action::new(
-                    tr(zh, "仅发本次原文给 9B", "Only send this text to 9B"),
-                    move |app, c, id| app.confirm(c, id, &a, Approval::TextOnly("index9")),
-                )
-                .key("ctrl+9"),
-            );
-        }
         if !local {
             let sources: Vec<_> =
                 self.settings.sources.iter().map(|p| (p.id.clone(), p.site.clone())).collect();
+            let selected = plan.sources.iter().find(|p| self.settings.source(&p.id).is_some())
+                .map_or(sources[0].0.as_str(), |p| p.id.as_str());
             let a = plan.clone();
             options.push(Action::form(
                 tr(zh, "换源 · 仅发正文", "Choose another · Text only"),
-                vec![choice("source", tr(zh, "仅发送原文给", "Send only the text to"), &sources, "index9")],
+                vec![choice("source", tr(zh, "仅发送原文给", "Send only the text to"), &sources, selected)],
                 move |app, c, id, v| app.confirm(c, id, &a, Approval::TextOnly(value(v, "source"))),
             ));
         }
@@ -593,13 +576,7 @@ impl App {
             options.push(Action::copy(tr(zh, "只复制原文", "Copy source instead"), &plan.input.text));
         }
         options.push(Action::go(tr(zh, "取消 · 不发送", "Cancel · Do not send"), ""));
-        let subtitle = if multi {
-            format!("{} · {targets}", tr(zh, "Ctrl+9 仅用 9B", "Ctrl+9 for 9B only"))
-        } else {
-            targets
-        };
-        Row::new(title, subtitle).body(body.join("\n\n")).score(1000).actions(options)
-            .card_buttons(if multi && new_access { 3 } else { 2 })
+        Row::new(title, targets).body(body.join("\n\n")).score(1000).actions(options).card_buttons(2)
     }
 
     fn confirm(&mut self, c: &Context, id: &str, plan: &Plan, approval: Approval<'_>) -> Outcome {

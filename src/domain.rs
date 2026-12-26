@@ -46,18 +46,11 @@ pub struct Source {
 }
 
 impl Source {
-    pub fn index(&self) -> bool {
-        matches!(self.provider.as_str(), "index9" | "index35")
-    }
-    pub fn general(&self) -> bool {
+    pub fn model(&self) -> bool {
         matches!(self.provider.as_str(), "openai" | "deepseek" | "claude" | "llm_custom")
     }
-    pub fn model(&self) -> bool {
-        self.index() || self.general()
-    }
     pub fn images(&self) -> bool {
-        self.index()
-            || self.general() && (self.row["supportsImage"] == true || self.row["supportsImage"] == "true")
+        self.model() && (self.row["supportsImage"] == true || self.row["supportsImage"] == "true")
     }
     pub fn keyless(&self) -> bool {
         matches!(self.provider.as_str(), "microsoft" | "youdao" | "caiyun")
@@ -90,6 +83,16 @@ pub struct Settings {
 impl Settings {
     pub fn source(&self, id: &str) -> Option<&Source> {
         self.sources.iter().find(|s| s.id == id)
+    }
+
+    // 仅用于用户主动发起的操作。优先沿用原接收方，其次看筛选和默认值。
+    pub fn preferred_model(&self, scope: Option<&Edition>) -> Option<&Source> {
+        scope.and_then(|e| self.source(&e.owner).filter(|p| p.origin == e.origin))
+            .into_iter()
+            .chain(self.visible.iter().filter_map(|id| self.source(id)))
+            .chain(self.source(&self.default_id))
+            .chain(&self.sources)
+            .find(|p| p.model() && crate::engine::validate(p, self).is_ok())
     }
 }
 

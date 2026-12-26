@@ -9,7 +9,6 @@
   "Runtime": "WASM",
   "Permissions": {
     "Network": [
-      "index-translate.bilibili.com",
       "api-free.deepl.com",
       "api.cognitive.microsofttranslator.com",
       "dict.youdao.com",
@@ -22,7 +21,7 @@
   "I18n": {
     "en_US": {
       "plugin_name": "LuxTranslate",
-      "plugin_description": "Translate text in Wox with Microsoft by default. Use Bilibili 9B for context and continuous reading, or 35B to refine a passage.",
+      "plugin_description": "Translate text, screenshots and long passages with Microsoft by default. Configure a language model for context, glossaries and continuous reading.",
       "language_probe": "en",
       "settings_group_providers": "Translation providers",
       "settings_group_languages": "Languages",
@@ -97,7 +96,7 @@
     },
     "zh_CN": {
       "plugin_name": "LuxTranslate",
-      "plugin_description": "在 Wox 里翻译选词、截图和长文。默认用微软翻译，按需用哔哩哔哩 9B 补充语境、连读，或用 35B 局部精译。",
+      "plugin_description": "在 Wox 里翻译选词、截图和长文。默认用微软翻译，可配置语言模型使用上下文、词表和连读。",
       "language_probe": "zh",
       "settings_group_providers": "翻译来源",
       "settings_group_languages": "语言",

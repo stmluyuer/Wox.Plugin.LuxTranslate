@@ -60,6 +60,7 @@ impl App {
             revisions::scope_of(e, f.section)
         };
         let basis = revisions::basis(&self.book, d, e, &scope, f.section);
+        let model = self.settings.preferred_model(Some(&scope));
         let candidate = index != d.active;
         let parallel = f.parallel && f.section.is_none() && d.prior.is_empty();
         let placement = f.placement(d, e);
@@ -114,6 +115,7 @@ impl App {
         } else if translated && e.from_ocr && raw.trim() == target.trim() {
             notes.insert(0, t("译文与识别原文相同", "Translation matches the OCR text").into());
         } else if done
+            && model.is_some()
             && scope.references.is_empty()
             && scope.terms.is_empty()
             && text::item_parts(&raw).is_some()
@@ -124,7 +126,7 @@ impl App {
         if basis.unavailable {
             notes.insert(
                 0,
-                t("部分参考或词条未保留 · Ctrl+G 补充", "Some context unavailable · Ctrl+G to add").into(),
+                t("部分参考或词条未保留", "Some context unavailable").into(),
             );
         } else if basis.changed {
             notes.insert(
@@ -373,6 +375,8 @@ impl App {
             (read.fresh, old)
         });
         let has = |name: &str| actions.iter().any(|a| a.name == name);
+        let lookup = self.settings.source(&scope.owner).filter(|p| done && !local
+            && p.origin == scope.origin && crate::engine::validate(p, &self.settings).is_ok());
         let mut panel = native::Panel {
             id: row.doc.clone(),
             zh,
@@ -389,7 +393,7 @@ impl App {
             versions: done && has("versions") && (!parallel || e.unchanged),
             return_full: has("full"),
             without: has("without"),
-            refine: has("refine"),
+            refine: actions.iter().find(|a| a.name == "refine").map(|a| a.label.clone()),
             adopt: has("adopt"),
             back: has("back"),
             undo: has("undo"),
@@ -401,20 +405,20 @@ impl App {
             withheld: waiting,
             reading: inline,
             show_source: self.settings.details || f.section.is_some() || !done,
-            lookup: match self.settings.source("index9") {
-                Some(p) if done && !local => {
-                    // 全文可能由多个来源补齐。不能把另一来源的段落当成已发给 9B 的正文。
+            lookup_id: lookup.map(|p| p.id.clone()).unwrap_or_default(),
+            lookup_origin: lookup.map(|p| p.origin.clone()).unwrap_or_default(),
+            lookup_site: lookup.map(|p| p.site.clone()).unwrap_or_default(),
+            lookup_context: lookup.is_some_and(|p| p.model()),
+            lookup: match lookup {
+                Some(p) => {
+                    // 全文可能由多个来源补齐。不能把另一来源的段落当成已发过的正文。
                     let same = selected.map(std::slice::from_ref).unwrap_or(&e.units).iter()
                         .filter(|u| !u.fixed).all(|u| u.scope.as_deref().unwrap_or(e).origin == p.origin);
                     if same && self.book.ok(p) { native::Lookup::Direct } else { native::Lookup::Confirm }
                 }
                 _ => native::Lookup::Off,
             },
-            reference_target: self
-                .settings
-                .source(&self.note_provider(&scope))
-                .map(|p| p.name.clone())
-                .unwrap_or_default(),
+            reference_target: model.map(|p| p.site.clone()).unwrap_or_default(),
             edit_target: scope.provider_name,
             context: refs.join("\n"),
             extras: extras.join("\n\n"),

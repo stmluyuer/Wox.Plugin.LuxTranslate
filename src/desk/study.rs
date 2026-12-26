@@ -16,7 +16,7 @@ pub struct Study {
     service: String,
     context: String,
     word: Option<(String, String)>,
-    fallback: bool,
+    word_only: bool,
 }
 
 fn selected(e: &Edition, section: Option<usize>, zh: bool) -> Result<(String, String), String> {
@@ -102,7 +102,7 @@ fn word_scope<'a>(e: &'a Edition, section: Option<usize>, at: usize) -> &'a Edit
     unit.and_then(|u| u.scope.as_deref()).unwrap_or(e)
 }
 
-fn word_request(hit: Occurrence, scope: &Edition, general: bool) -> Request {
+fn word_request(hit: Occurrence, scope: &Edition, model: bool) -> Request {
     let from = if scope.from == "auto"
         && crate::text::re!(r"^\p{Han}+$").is_match(&hit.word)
         && crate::text::re!(r"[\p{Hiragana}\p{Katakana}]").is_match(&hit.sentence)
@@ -116,10 +116,10 @@ fn word_request(hit: Occurrence, scope: &Edition, general: bool) -> Request {
         text: hit.word,
         from,
         to: scope.to.clone(),
-        task: if general { "word" } else { "translate" }.into(),
+        task: if model { "word" } else { "translate" }.into(),
         purpose: "word".into(),
-        references: vec![hit.sentence.to_string()],
-        word_offset: Some(hit.offset),
+        references: if model { vec![hit.sentence.to_string()] } else { Vec::new() },
+        word_offset: model.then_some(hit.offset),
         ..Request::default()
     }
 }
@@ -127,16 +127,16 @@ fn word_request(hit: Occurrence, scope: &Edition, general: bool) -> Request {
 impl App {
     pub fn study_actions(&self, f: &Focus, raw: &str) -> Vec<Action> {
         let zh = self.settings.zh;
-        let models: Vec<_> = self
-            .settings
-            .sources
-            .iter()
-            .filter(|p| p.general() && engine::validate(p, &self.settings).is_ok())
+        let mut available: Vec<_> = self.settings.sources.iter()
+            .filter(|p| engine::validate(p, &self.settings).is_ok())
             .collect();
+        if let Ok((_, e)) = self.focused(f) {
+            let scope = scope_of(e, f.section);
+            available.sort_by_key(|p| p.origin != scope.origin);
+        }
+        let models: Vec<_> = available.iter().copied().filter(|p| p.model()).collect();
         let mut actions = Vec::new();
         let words: Vec<_> = word_occurrences(raw).into_iter().take(160).collect();
-        let available: Vec<_> =
-            self.settings.sources.iter().filter(|p| p.index()).chain(models.iter().copied()).collect();
         if !words.is_empty() && !available.is_empty() {
             let labels: Vec<_> =
                 words.iter().map(|hit| (format!("at:{}", hit.start), word_label(hit))).collect();
@@ -145,8 +145,8 @@ impl App {
                 &available,
                 tr(
                     zh,
-                    "接收方 · 自配模型可另给词形、读音和例句",
-                    "Recipient · Custom models add examples and pronunciation",
+                    "普通源只收所选词，模型另收所在句",
+                    "Word only · Models also receive the sentence",
                 ),
             );
             let fields = vec![
@@ -156,7 +156,7 @@ impl App {
             ];
             let focus = f.clone();
             actions.push(Action::form(
-                tr(zh, "查词 · 只发送所选词和本句", "Look up · Send word & sentence"),
+                tr(zh, "查词 · 选择词语和来源", "Look up · Choose word and provider"),
                 fields,
                 move |app, c, id, values| app.analyze(c, id, &focus, values, &allowed, Some(&anchors)),
             ));
@@ -214,11 +214,11 @@ impl App {
         let request = if let Some(choices) = words {
             let hit = choose_word(&source, values, choices, zh)?;
             let scope = word_scope(edition, f.section, hit.start);
-            word_request(hit, scope, provider.general())
+            word_request(hit, scope, provider.model())
         } else {
             let scope = scope_of(edition, f.section);
             let task = value(values, "task");
-            if !provider.general() || !matches!(task, "review" | "explain") {
+            if !provider.model() || !matches!(task, "review" | "explain") {
                 return Err(
                     tr(zh, "请选择解读服务和发送范围。", "Choose an analysis service and scope.").into()
                 );
@@ -242,8 +242,8 @@ impl App {
         let study = Study {
             focus: f.clone(),
             service: provider.site.clone(),
-            fallback: provider.index(),
-            context: if words.is_some() { request.references[0].clone() } else { request.text.clone() },
+            word_only: words.is_some() && !provider.model(),
+            context: request.references.first().filter(|_| words.is_some()).unwrap_or(&request.text).clone(),
             word: words.is_some().then(|| (request.text.clone(), request.from.clone())),
         };
         let loading = Row::new(tr(zh, "结合所选内容查询…", "Looking up the selected text…"), &study.service)
@@ -269,8 +269,8 @@ impl App {
                         app.speak(c, &word, &lang)
                     }));
                 }
-                let task = if study.fallback {
-                    tr(zh, "句中译法", "In context")
+                let task = if study.word_only {
+                    tr(zh, "单词直译", "Word only")
                 } else {
                     tr(zh, "按需解读", "Analysis")
                 };
@@ -302,13 +302,16 @@ impl App {
             // 直接点词仅适用于同站且已授权的正文；其他来源必须在选词后单独确认。
             let provider = self
                 .settings
-                .source("index9")
+                .source(&panel.lookup_id)
+                .filter(|p| p.origin == panel.lookup_origin)
                 .filter(|p| panel.lookup == Lookup::Confirm || p.origin == scope.origin && self.book.ok(p))
                 .ok_or(unavailable)?;
             let current = select_occurrence(&source, hit.start, &hit.word)
                 .filter(|h| h.offset == hit.offset && h.sentence == hit.sentence)
                 .ok_or(unavailable)?;
-            Ok((provider.clone(), word_request(current, scope, false), panel.lookup))
+            let mut request = word_request(current, scope, provider.model());
+            request.purpose = "inline_word".into();
+            Ok((provider.clone(), request, panel.lookup))
         })();
         match prepared {
             Ok((provider, request, mode)) => {
