@@ -249,6 +249,23 @@ pub fn prior_section(d: &Entry, index: usize, title: &str) -> Option<Edition> {
     None
 }
 
+// 反复采用、撤回同一段可能恰好拼回已有整篇。只复用修订链完全相同的成品；
+// 不能按译文去重，也不能合并还要各自续译的快照。
+pub fn save_splice(d: &mut Entry, edition: Edition, base: Option<usize>) -> usize {
+    if edition.complete() {
+        if let Some(index) = d.editions.iter().position(|old| {
+            old.complete() && !old.ambiguous && old.from == edition.from && old.to == edition.to
+                && crate::storage::same_version(old, &edition)
+                && old.units.iter().zip(&edition.units).all(|(a, b)| {
+                    a.parents == b.parents && a.slots == b.slots
+                })
+        }) {
+            return index;
+        }
+    }
+    add_version(d, edition, base)
+}
+
 pub fn add_version(d: &mut Entry, mut edition: Edition, base: Option<usize>) -> usize {
     // 只淘汰不在撤销链上、也不是本次基线的候选。首译永远保留。
     if d.editions.len() >= 24 {

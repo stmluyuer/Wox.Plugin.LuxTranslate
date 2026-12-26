@@ -67,7 +67,7 @@ pub struct Attachment {
     pub token: String,
 }
 
-fn same_version(a: &Edition, b: &Edition) -> bool {
+pub(crate) fn same_version(a: &Edition, b: &Edition) -> bool {
     a.origin == b.origin
         && a.owner == b.owner
         && a.range == b.range

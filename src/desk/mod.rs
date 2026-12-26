@@ -357,8 +357,12 @@ impl App {
             else {
                 return self.show_active(id, &f.entry, f.section);
             };
-            let next = revisions::add_version(&mut d, recovered, None);
-            self.book.choose(&mut d, next);
+            let next = revisions::save_splice(&mut d, recovered, None);
+            if d.prior.last() == Some(&next) {
+                self.book.undo(&mut d);
+            } else {
+                self.book.choose(&mut d, next);
+            }
         } else {
             self.book.undo(&mut d);
         }
@@ -461,7 +465,7 @@ impl App {
             .ok_or_else(|| self.expired())?;
             section = Some(at.start);
             if e.applied_section.is_some() || f.alignment.is_some() {
-                index = revisions::add_version(&mut d, merged, Some(index));
+                index = revisions::save_splice(&mut d, merged, Some(index));
             } else {
                 merged.instance.clone_from(&d.editions[index].instance);
                 d.editions[index] = merged;
